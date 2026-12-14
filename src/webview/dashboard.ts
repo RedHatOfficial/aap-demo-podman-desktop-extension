@@ -551,12 +551,12 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
     prerequisiteList.append(row);
   }
   if (installCli) {
-    installCli.hidden = prerequisites.cli.available && prerequisites.installScript.available;
+    installCli.hidden = prerequisites.cli.available;
     installCli.disabled = false;
     installCli.title = 'Clone or reuse the aap-demo source and run install.sh';
   }
   if (updateCli) {
-    updateCli.hidden = !prerequisites.cli.available || !prerequisites.installScript.available;
+    updateCli.hidden = !prerequisites.cli.available;
     updateCli.disabled = false;
     updateCli.title = 'Pull the latest aap-demo checkout and run install.sh';
   }

@@ -166,9 +166,9 @@ describe('getAddonTogglePresentation', () => {
     expect(extensionSource).toContain('cleanTerminalOutput(chunk)');
   });
 
-  it('keeps Install aap-demo visible when the source is missing', () => {
+  it('keeps Install aap-demo visible when the CLI is missing', () => {
     expect(dashboardSource).toContain(
-      'installCli.hidden = prerequisites.cli.available && prerequisites.installScript.available',
+      'installCli.hidden = prerequisites.cli.available',
     );
   });
 

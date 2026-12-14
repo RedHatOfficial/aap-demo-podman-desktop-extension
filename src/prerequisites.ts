@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveExecutablePath } from './executable-path';
-import { resolveInstallCliScriptPath, resolveInstallLocation } from './install-script';
+import type { PythonCliReadiness } from './cli-readiness';
 
 const MINIMUM_CPUS = 8;
 const MINIMUM_MEMORY = 16_384;
@@ -25,19 +25,20 @@ export interface PrerequisiteStatus {
   cli: { available: boolean; path?: string; version?: string };
   cpus: { value: number; valid: boolean; minimum: number };
   crc: { available: boolean; path?: string };
-  installScript: { available: boolean; path?: string };
   pullSecret: { configured: boolean; exists: boolean; path?: string };
   memory: { value: number; valid: boolean; minimum: number };
   ready: boolean;
+  pythonCli?: PythonCliReadiness;
 }
 
-export function pullSecretCandidates(configuredPath?: string): string[] {
+export function pullSecretCandidates(configuredPath?: string, homeDirectory = os.homedir()): string[] {
   if (configuredPath?.trim()) return [configuredPath.trim()];
 
   return [
-    path.join(os.homedir(), '.aap-demo', 'pull-secret.txt'),
-    path.join(os.homedir(), '.aap-demo', 'pull-secret.json'),
-    path.join(os.homedir(), '.aap-demo', 'pull-secret'),
+    path.join(homeDirectory, '.config', 'aap-demo', 'pull-secret.txt'),
+    path.join(homeDirectory, '.aap-demo', 'pull-secret.txt'),
+    path.join(homeDirectory, '.aap-demo', 'pull-secret.json'),
+    path.join(homeDirectory, '.aap-demo', 'pull-secret'),
   ];
 }
 
@@ -79,19 +80,15 @@ export function checkPrerequisites(
   pathValue = process.env.PATH ?? '',
   platform: NodeJS.Platform = process.platform,
 ): PrerequisiteStatus {
-  const crcPath = resolveExecutablePath(settings.crcPath, pathValue);
+  const crcPath = resolveExecutablePath(settings.crcPath, pathValue, { platform });
   const crcAvailable = Boolean(crcPath || settings.crcExtensionAvailable);
   const hostBridgeAvailable = Boolean(
-    settings.environment?.FLATPAK_ID
-      && resolveExecutablePath('flatpak-spawn', pathValue),
+    platform !== 'win32' && settings.environment?.FLATPAK_ID
+      && resolveExecutablePath('flatpak-spawn', pathValue, { platform }),
   );
   const cliPath = hostBridgeAvailable
     ? settings.cliPath
-    : resolveExecutablePath(settings.cliPath, pathValue);
-  const installScriptPath = resolveInstallCliScriptPath(
-    resolveInstallLocation(settings.installLocation),
-    platform,
-  );
+    : resolveExecutablePath(settings.cliPath, pathValue, { platform });
   const pullSecret = findPullSecret(
     settings.pullSecretPath,
     settings.pullSecretExists,
@@ -124,9 +121,6 @@ export function checkPrerequisites(
     crc: crcPath
       ? { available: true, path: crcPath }
       : { available: crcAvailable },
-    installScript: installScriptPath
-      ? { available: true, path: installScriptPath }
-      : { available: false },
     pullSecret,
     memory: memoryStatus,
     ready: Boolean(cliPath && crcAvailable && pullSecret.exists && memoryStatus.valid && cpuStatus.valid),

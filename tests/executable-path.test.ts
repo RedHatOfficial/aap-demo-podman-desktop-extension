@@ -43,6 +43,41 @@ describe('resolveExecutablePath', () => {
     })).toBe(executable);
   });
 
+  it('finds the Python Install Manager WindowsApps alias outside PATH', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-python-home-'));
+    temporaryRoots.push(home);
+    const localAppData = path.join(home, 'custom-local-app-data');
+    const aliases = path.join(localAppData, 'Microsoft', 'WindowsApps');
+    mkdirSync(aliases, { recursive: true });
+    const executable = path.join(aliases, 'py.exe');
+    writeFileSync(executable, 'python alias');
+    chmodSync(executable, 0o755);
+
+    expect(resolveExecutablePath('py', '', {
+      homeDirectory: home,
+      localAppData,
+      platform: 'win32',
+    })).toBe(executable);
+  });
+
+  it('finds pipx apps before WindowsApps aliases while explicit configured paths win', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-pipx-home-'));
+    temporaryRoots.push(home);
+    const apps = path.join(home, '.local', 'bin');
+    const localAppData = path.join(home, 'AppData', 'Local');
+    const aliases = path.join(localAppData, 'Microsoft', 'WindowsApps');
+    for (const directory of [apps, aliases]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, 'aap-demo.exe'), 'launcher');
+      chmodSync(path.join(directory, 'aap-demo.exe'), 0o755);
+    }
+    const options = { homeDirectory: home, localAppData, platform: 'win32' as const };
+
+    expect(resolveExecutablePath('aap-demo', '', options)).toBe(path.join(apps, 'aap-demo.exe'));
+    expect(resolveConfiguredExecutable(path.join(aliases, 'aap-demo.exe'), apps, options))
+      .toBe(path.join(aliases, 'aap-demo.exe'));
+  });
+
   it('accepts an explicit executable path', () => {
     const { directory, executable } = createExecutable('aap-demo-test');
     temporaryRoots.push(directory);

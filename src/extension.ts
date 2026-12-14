@@ -15,7 +15,7 @@ import { hasHostOpenAiKey } from './ao-key';
 import { getCliCheckoutAction } from './cli-checkout';
 import { CommandRunner, type CommandRunnerOptions } from './command-runner';
 import { detectCliVersion } from './cli-version';
-import { canInvokeCli, missingCliMessage, shouldAutomaticallyInstallCli } from './cli-readiness';
+import { canInvokeCli, inspectPythonCliReadiness, missingCliMessage, shouldAutomaticallyInstallCli } from './cli-readiness';
 import { applyCrcResourceSettings } from './crc-config';
 import { isDashboardMessage, type AoLlmProvider } from './dashboard-protocol';
 import { augmentPath, resolveConfiguredExecutable, resolveExecutablePath } from './executable-path';
@@ -336,9 +336,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       : `Red Hat subscription attached${suffix}.`;
   };
   const getPrerequisites = async () => {
-    const resolvedPullSecretPath = await findValidPullSecret();
-    return checkPrerequisites({
-      cliPath,
+    const [resolvedPullSecretPath, pythonCli] = await Promise.all([
+      findValidPullSecret(),
+      inspectPythonCliReadiness(configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner),
+    ]);
+    const prerequisites = checkPrerequisites({
+      cliPath: resolveCliPath(),
       crcExtensionAvailable: isOpenShiftLocalExtensionAvailable(),
       crcPath,
       cliVersion: currentCliVersion,
@@ -347,6 +350,15 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       pullSecretResolvedPath: resolvedPullSecretPath,
       ...settings,
     }, settings.pathValue);
+    return {
+      ...prerequisites,
+      pythonCli,
+      cli: pythonCli.aapDemo
+        ? { available: true, path: resolveCliPath(), version: currentCliVersion }
+        : { available: false },
+      ready: pythonCli.aapDemo && prerequisites.crc.available && prerequisites.pullSecret.exists
+        && prerequisites.cpus.valid && prerequisites.memory.valid,
+    };
   };
   const refreshPrerequisites = async (): Promise<void> => {
     await postDashboardMessage({
@@ -374,16 +386,16 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       process.platform,
       runner,
     )) {
-      const installSourceLocation = resolveAapDemoSourceLocation(installLocationSetting);
-      const installScriptAvailable = Boolean(
-        resolveInstallCliScriptPath(installLocationSetting)
-        && existsSync(path.join(installSourceLocation, 'aap-demo.sh')),
-      );
+      const pipxAvailable = action === 'status' && configuredCliPath === 'aap-demo' && process.env.FLATPAK_ID
+        ? (await inspectPythonCliReadiness(
+            configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
+          )).pipx
+        : false;
       if (shouldAutomaticallyInstallCli({
         action,
         configuredPath: configuredCliPath,
         flatpakId: process.env.FLATPAK_ID,
-        installScriptAvailable,
+        pipxAvailable,
         repairAlreadyAttempted: automaticCliRepairAttempted,
       })) {
         automaticCliRepairAttempted = true;

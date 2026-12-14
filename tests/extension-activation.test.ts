@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CommandRunner } from '../src/command-runner';
@@ -52,6 +52,56 @@ afterEach(() => {
 });
 
 describe('extension activation', () => {
+  it('combines async Python readiness with CRC eligibility without requiring Python for an installed CLI', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-readiness-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const pullSecret = path.join(root, 'pull-secret.json');
+    writeFileSync(pullSecret, '{"auths":{}}');
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      crcPath: executable,
+      pullSecretPath: pullSecret,
+      installLocation: path.join(root, 'no-source-checkout'),
+      openDashboardOnStartup: false,
+    };
+    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+      if (command !== executable) throw new Error('Python and pipx are unavailable');
+      return { exitCode: 0, stdout: args.includes('--version') ? 'aap-demo 1.0.48' : 'Cluster: stopped', stderr: '' };
+    });
+    const postedMessages: Array<{ type?: string; prerequisites?: unknown }> = [];
+    const panel = {
+      webview: {
+        postMessage: vi.fn(async (message: { type?: string }) => { postedMessages.push(message); return true; }),
+        onDidReceiveMessage: vi.fn(() => ({ dispose() {} })),
+        asWebviewUri: vi.fn(),
+      },
+      onDidDispose: vi.fn((listener: () => void) => ({ dispose: listener })),
+      reveal: vi.fn(),
+      dispose: vi.fn(),
+    };
+    vi.mocked(window.createWebviewPanel).mockReturnValue(panel as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.status')?.();
+
+      expect(postedMessages.find(message => message.type === 'prerequisites')?.prerequisites)
+        .toMatchObject({
+          cli: { available: true, path: executable },
+          crc: { available: true, path: executable },
+          ready: true,
+          pythonCli: { aapDemo: true, pipx: false },
+        });
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
   it('reports a missing CLI through the registered command and status item', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-activation-'));
     temporaryRoots.push(root);

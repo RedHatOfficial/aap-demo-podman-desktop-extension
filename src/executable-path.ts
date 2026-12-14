@@ -4,6 +4,7 @@ import * as path from 'node:path';
 
 export interface ResolveExecutablePathOptions {
   homeDirectory?: string;
+  localAppData?: string;
   pathExt?: string;
   platform?: NodeJS.Platform;
 }
@@ -67,6 +68,13 @@ function fallbackDirectories(options: ResolveExecutablePathOptions = {}): string
     path.join(home, '.crc', 'bin'),
     ...crcCacheExecutableDirectories(home),
     path.join(home, '.local', 'bin'),
+    ...((options.platform ?? process.platform) === 'win32'
+      ? [path.join(
+          options.localAppData?.trim() || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'),
+          'Microsoft',
+          'WindowsApps',
+        )]
+      : []),
   ];
 }
 

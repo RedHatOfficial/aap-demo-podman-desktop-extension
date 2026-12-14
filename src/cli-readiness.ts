@@ -1,18 +1,60 @@
 import type { CommandExecutor } from './aap-demo-service';
 import { resolveExecutablePath } from './executable-path';
-import { forwardHostEnvironment } from './host-command';
+import { forwardHostEnvironment, resolveHostCommand } from './host-command';
+import { inspectWindowsPythonCliTools, pipxInstallGuidance, type PythonCliToolState } from './python-cli-setup';
+
+export interface PythonCliReadiness {
+  aapDemo: boolean;
+  pipx: boolean;
+  windows?: PythonCliToolState;
+  installGuidance: string[];
+}
+
+/** Read-only tool probes; installers belong to explicit maintenance actions. */
+export async function inspectPythonCliReadiness(
+  configuredPath: string,
+  pathValue: string,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  executor: CommandExecutor,
+): Promise<PythonCliReadiness> {
+  const probe = async (command: string, args: readonly string[]): Promise<boolean> => {
+    if (environment.FLATPAK_ID && !resolveExecutablePath('flatpak-spawn', pathValue, { platform })) {
+      return false;
+    }
+    const host = resolveHostCommand(command, pathValue, environment, platform);
+    try {
+      const result = await executor.run(host.command, [
+        ...forwardHostEnvironment(host.argsPrefix, { PATH: pathValue }, ['PATH']),
+        ...args,
+      ], { env: { ...environment, PATH: pathValue, PYTHONUTF8: '1' }, timeout: 10_000 });
+      return result.exitCode === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  if (platform === 'win32') {
+    const windows = await inspectWindowsPythonCliTools(probe, configuredPath);
+    return { aapDemo: windows.aapDemo, pipx: windows.pipx, windows, installGuidance: [] };
+  }
+
+  const pipx = await probe('pipx', ['--version']);
+  const aapDemo = await canInvokeCli(configuredPath, pathValue, environment, platform, executor);
+  return { aapDemo, pipx, installGuidance: pipx ? [] : pipxInstallGuidance(platform) };
+}
 
 export function shouldAutomaticallyInstallCli(options: {
   action: string;
   configuredPath: string;
   flatpakId?: string;
-  installScriptAvailable: boolean;
+  pipxAvailable: boolean;
   repairAlreadyAttempted: boolean;
 }): boolean {
   return options.action === 'status'
     && options.configuredPath === 'aap-demo'
     && Boolean(options.flatpakId)
-    && options.installScriptAvailable
+    && options.pipxAvailable
     && !options.repairAlreadyAttempted;
 }
 
@@ -50,5 +92,5 @@ export async function canInvokeCli(
     }
   }
 
-  return Boolean(resolveExecutablePath(configuredPath, pathValue));
+  return Boolean(resolveExecutablePath(configuredPath, pathValue, { platform }));
 }
