@@ -4,7 +4,7 @@ import type {
 } from './command-runner';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
 
-export type AapDemoAction = 'create' | 'start' | 'deploy' | 'stop' | 'destroy' | 'status' | 'idle' | 'diagnose' | 'repair' | 'trust-ca';
+export type AapDemoAction = 'create' | 'start' | 'deploy' | 'stop' | 'destroy' | 'status' | 'idle' | 'diagnose' | 'repair' | 'trust-ca' | 'update';
 export type AddonAction = 'enable' | 'disable';
 
 const CACHE_BYPASS_ACTIONS = new Set<AapDemoAction>([
@@ -23,7 +23,6 @@ export interface AapDemoSettings {
   skipCache?: boolean;
   memory?: number;
   pathValue?: string;
-  subscriptionCredentialsFile?: string;
 }
 
 export interface CommandExecutor {
@@ -79,8 +78,8 @@ export class AapDemoService {
     const optionsWithSettings = this.withSettings(options, true, true);
     const command = this.resolveCliCommand(optionsWithSettings?.env);
     const addonArgs = [action, addon];
-    if (command.argsPrefix.includes('--host') && optionsWithSettings?.env?.OPENAI_API_KEY) {
-      const { OPENAI_API_KEY, ...environment } = optionsWithSettings.env;
+    if (command.argsPrefix.includes('--host') && optionsWithSettings?.env?.AO_LLM_API_KEY) {
+      const { AO_LLM_API_KEY, ...environment } = optionsWithSettings.env;
       const hostIndex = command.argsPrefix.indexOf('--host');
       return this.executor.run(
         command.command,
@@ -89,12 +88,12 @@ export class AapDemoService {
           '--host',
           '/bin/sh',
           '-c',
-          'IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY; shift; exec "$@"',
+          'IFS= read -r AO_LLM_API_KEY && export AO_LLM_API_KEY && exec "$@"',
           'aap-demo-openai-key',
-          this.cliPathResolver(),
+          ...command.argsPrefix.slice(hostIndex + 1),
           ...addonArgs,
         ],
-        { ...optionsWithSettings, env: environment, input: `${OPENAI_API_KEY}\n` },
+        { ...optionsWithSettings, env: environment, input: `${AO_LLM_API_KEY}\n` },
       );
     }
     return this.executor.run(
@@ -131,8 +130,7 @@ export class AapDemoService {
       'AAP_DEMO_TRUST_CA',
       'PYTHONIOENCODING',
       'PYTHONUTF8',
-      'PULL_SECRET_PATH',
-      'REDHAT_SUBSCRIPTION_CREDENTIALS_FILE',
+      'AAP_DEMO_PULL_SECRET',
       'CRC_CPUS',
       'CRC_MEMORY',
       'AAP_DEMO_SKIP_CACHE',
@@ -157,14 +155,12 @@ export class AapDemoService {
       PYTHONUTF8: '1',
       QUIET: 'true',
     };
+    delete configuredEnvironment.PULL_SECRET_PATH;
     if (skipInteractiveTrustSetup) {
       configuredEnvironment.AAP_DEMO_TRUST_CA = 'false';
     }
     if (this.settings.pullSecretPath) {
-      configuredEnvironment.PULL_SECRET_PATH = this.settings.pullSecretPath;
-    }
-    if (this.settings.subscriptionCredentialsFile) {
-      configuredEnvironment.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE = this.settings.subscriptionCredentialsFile;
+      configuredEnvironment.AAP_DEMO_PULL_SECRET = this.settings.pullSecretPath;
     }
     if (this.settings.cpus) {
       configuredEnvironment.CRC_CPUS = String(this.settings.cpus);

@@ -2,6 +2,35 @@ import { describe, expect, it } from 'vitest';
 import { parseStatusOutput } from '../src/status-parser';
 
 describe('parseStatusOutput', () => {
+  it('reads Python CLI status fields following the TLS section', () => {
+    const status = parseStatusOutput([
+      'Tool:        2.0.0rc4 (unknown)',
+      'Cluster:     running (crc-microshift)',
+      'TLS:',
+      '----',
+      '  System trust:      trusted',
+      '  Browser trust:     not trusted',
+      '',
+      'Kubeconfig:  ~/.local/state/aap-demo/kubeconfig.microshift',
+      'AAP Deployments:',
+      '  https://aap.apps.example.test',
+      'Credentials:',
+      '  aap-operator:        admin / example',
+      'Addons:',
+      '  mcp-server       enabled (detected)',
+      '  ao               disabled',
+    ].join('\n'));
+    expect(status).toEqual({
+      toolVersion: '2.0.0rc4 (unknown)',
+      cluster: { state: 'running', name: 'crc-microshift' },
+      ingressCaTrust: 'not-trusted',
+      kubeconfig: '~/.local/state/aap-demo/kubeconfig.microshift',
+      routes: ['https://aap.apps.example.test'],
+      credentials: [{ namespace: 'aap-operator', username: 'admin', password: 'example' }],
+      addons: [{ name: 'mcp-server', state: 'enabled' }, { name: 'ao', state: 'disabled' }],
+    });
+  });
+
   it('extracts cluster details, routes, credentials, and add-ons', () => {
     const output = `
 \x1b[1mAAP Demo Status\x1b[0m

@@ -6,7 +6,6 @@ import type { CommandResult, CommandRunnerOptions } from '../src/command-runner'
 import { AapDemoService, type CommandExecutor } from '../src/aap-demo-service';
 
 const temporaryRoots: string[] = [];
-const linuxIt = process.platform === 'linux' ? it : it.skip;
 
 function createExecutable(name: string): { directory: string; executable: string } {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-service-'));
@@ -49,6 +48,7 @@ describe('AapDemoService', () => {
     ['destroy', ['destroy']],
     ['status', ['status']],
     ['diagnose', ['diagnose']],
+    ['update', ['update']],
     ['trust-ca', ['trust-ca']],
   ] as const)('runs the %s action through the configured CLI', async (action, args) => {
     const executor = new RecordingExecutor();
@@ -59,7 +59,7 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: '/custom/bin/aap-demo',
       args,
-      options: { env: { QUIET: 'true' } },
+      options: { env: { QUIET: 'true', PYTHONUTF8: '1' } },
     });
   });
 
@@ -178,26 +178,26 @@ describe('AapDemoService', () => {
       memory: 24576,
     });
 
-    await service.run('create');
+    await service.run('create', undefined, {
+      env: { PULL_SECRET_PATH: '/tmp/old-location' },
+    });
 
     expect(executor.calls[0]?.options?.env).toMatchObject({
-      PULL_SECRET_PATH: '/tmp/pull-secret.txt',
+      AAP_DEMO_PULL_SECRET: '/tmp/pull-secret.txt',
       CRC_CPUS: '8',
       CRC_MEMORY: '24576',
       AAP_DEMO_TRUST_CA: 'false',
     });
+    expect(executor.calls[0]?.options?.env).not.toHaveProperty('PULL_SECRET_PATH');
   });
 
-  it('passes the configured Red Hat subscription credentials file to the CLI', async () => {
+  it('passes the external model API key in the native CLI environment', async () => {
     const executor = new RecordingExecutor();
-    const service = new AapDemoService(executor, 'aap-demo', {
-      subscriptionCredentialsFile: '/tmp/redhat-subscription-credentials',
-    });
+    const service = new AapDemoService(executor);
 
-    await service.run('deploy');
-
-    expect(executor.calls[0]?.options?.env?.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE)
-      .toBe('/tmp/redhat-subscription-credentials');
+    await service.runAddon('enable', 'ao', { env: { AO_LLM_API_KEY: 'example-key' } });
+    expect(executor.calls[0]?.options?.env?.AO_LLM_API_KEY).toBe('example-key');
+    expect(executor.calls[0]?.args).toEqual(['enable', 'ao']);
   });
 
   it('skips the local image cache when requested by the host integration', async () => {
@@ -229,11 +229,12 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]?.options?.env?.PATH).toBe('/usr/bin:/bin:/usr/local/bin');
   });
 
-  linuxIt('runs the CLI through the host when Podman Desktop is sandboxed as a Flatpak', async () => {
+  it('forwards the configured pull secret to the Flatpak host', async () => {
     const { directory, executable } = createExecutable('flatpak-spawn');
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor, '/home/test/.local/bin/aap-demo', {
       pathValue: directory,
+      pullSecretPath: '/home/test/pull-secret.json',
       environment: { FLATPAK_ID: 'io.podman_desktop.PodmanDesktop' },
     });
 
@@ -246,6 +247,7 @@ describe('AapDemoService', () => {
         '--env=AAP_DEMO_TRUST_CA=false',
         '--env=PYTHONIOENCODING=utf-8',
         '--env=PYTHONUTF8=1',
+        '--env=AAP_DEMO_PULL_SECRET=/home/test/pull-secret.json',
         '--env=PATH=' + directory,
         '--host',
         '/home/test/.local/bin/aap-demo',
@@ -255,7 +257,7 @@ describe('AapDemoService', () => {
     });
   });
 
-  linuxIt('resolves a bare CLI name through the host shell in Flatpak', async () => {
+  it('resolves a bare CLI name through the host shell in Flatpak', async () => {
     const { directory, executable } = createExecutable('flatpak-spawn');
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor, 'aap-demo', {
@@ -284,7 +286,7 @@ describe('AapDemoService', () => {
     });
   });
 
-  linuxIt('forwards the selected AO provider through the Flatpak host bridge', async () => {
+  it('forwards the selected AO provider through the Flatpak host bridge', async () => {
     const { directory, executable } = createExecutable('flatpak-spawn');
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor, '/home/test/.local/bin/aap-demo', {
@@ -312,7 +314,7 @@ describe('AapDemoService', () => {
     });
   });
 
-  linuxIt('passes the AO API key through standard input instead of process arguments', async () => {
+  it('passes the AO API key through standard input and invokes the configured CLI on the host', async () => {
     const { directory, executable } = createExecutable('flatpak-spawn');
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor, '/home/test/.local/bin/aap-demo', {
@@ -322,7 +324,7 @@ describe('AapDemoService', () => {
 
     await service.runAddon('enable', 'ao', {
       env: {
-        OPENAI_API_KEY: 'secret-api-key',
+        AO_LLM_API_KEY: 'secret-api-key',
       },
     });
 
@@ -337,7 +339,7 @@ describe('AapDemoService', () => {
         '--host',
         '/bin/sh',
         '-c',
-        'IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY; shift; exec "$@"',
+        'IFS= read -r AO_LLM_API_KEY && export AO_LLM_API_KEY && exec "$@"',
         'aap-demo-openai-key',
         '/home/test/.local/bin/aap-demo',
         'enable',
@@ -345,7 +347,7 @@ describe('AapDemoService', () => {
       ],
       options: {
         input: 'secret-api-key\n',
-        env: expect.not.objectContaining({ OPENAI_API_KEY: expect.anything() }),
+        env: expect.not.objectContaining({ AO_LLM_API_KEY: expect.anything() }),
       },
     });
     expect(executor.calls[0]?.args.join(' ')).not.toContain('secret-api-key');

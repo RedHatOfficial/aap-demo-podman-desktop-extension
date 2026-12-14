@@ -93,8 +93,8 @@ export function parseStatusOutput(output: string): AapDemoStatus {
             : 'unknown';
         if (trust[1].toLowerCase() === 'browser') browserTrust = state;
         else systemTrust = state;
+        continue;
       }
-      continue;
     }
 
     const tool = trimmed.match(/^Tool:\s*(.+)$/);

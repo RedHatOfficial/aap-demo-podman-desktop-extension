@@ -202,13 +202,6 @@ describe('getAddonTogglePresentation', () => {
 
   it('documents Git as a prerequisite for local setup', () => {
     expect(readme).toContain('winget install --id Git.Git -e');
-    expect(extensionSource).toContain("verifyTool('git')");
-  });
-
-  it('does not prompt for an AO key that host-side aap-demo can read from Flatpak', () => {
-    expect(extensionSource).toContain('hasHostOpenAiKey');
-    expect(extensionSource).toContain('!openAiApiKey && !hostHasOpenAiKey');
-    expect(extensionSource).toContain('AO_LLM_API_KEY_FILE');
   });
 
   it('tells users to restart the source action if the extension host restarted', () => {
@@ -373,11 +366,12 @@ describe('getAddonTogglePresentation', () => {
     expect(readme).toContain('Update extension');
   });
 
-  it('declares the configurable aap-demo repository install location', () => {
+  it('keeps the legacy CLI install location as a deprecated setting', () => {
     const manifest = JSON.parse(packageJson);
     const installLocation = manifest.contributes.configuration.properties['aap-demo.installLocation'];
     expect(installLocation.default).toBe('~/.aap-demo/aap-demo');
-    expect(installLocation.description).toContain('CLI data under ~/.aap-demo');
+    expect(installLocation.description).toMatch(/deprecated/i);
+    expect(installLocation.description).toContain('pipx');
   });
 
   it('sets the OpenShift Local CPU minimum to eight in Podman Desktop settings', () => {
@@ -413,9 +407,9 @@ describe('getAddonTogglePresentation', () => {
   });
 
   it('reuses the saved OpenAI key through the CLI environment', () => {
-    expect(extensionSource).toContain("readFileSync(aoLlmApiKeyFile, 'utf8')");
-    expect(extensionSource).toContain('process.env.OPENAI_API_KEY?.trim() || readSavedAoOpenAiKey()');
-    expect(extensionSource).toContain('addonEnvironment.OPENAI_API_KEY = openAiApiKey');
+    expect(extensionSource).toContain('readAoOpenAiKey(runner, aoLlmApiKeyFile, settings.pathValue, process.env)');
+    expect(extensionSource).toContain('saveHostFile(runner, aoLlmApiKeyFile, settings.pathValue, process.env, openAiApiKey)');
+    expect(extensionSource).toContain('addonEnvironment.AO_LLM_API_KEY = openAiApiKey');
   });
 
   it('prompts for and saves the PAH offline token before enabling setup-pah', () => {

@@ -41,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (originalSubscriptionCredentialsFile === undefined) {
     delete process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE;
   } else {
@@ -52,6 +53,74 @@ afterEach(() => {
 });
 
 describe('extension activation', () => {
+  it('installs pipx packages on the Flatpak host using the augmented PATH', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-flatpak-install-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const bridge = path.join(root, 'flatpak-spawn');
+    writeFileSync(bridge, '');
+    chmodSync(bridge, 0o755);
+    vi.stubEnv('FLATPAK_ID', 'io.podman_desktop.PodmanDesktop');
+    vi.stubEnv('PATH', root);
+    mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockResolvedValue({
+      exitCode: 0, stdout: '', stderr: '',
+    });
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.installCli')?.();
+      const install = run.mock.calls.find(([, args]) => args?.includes('install'));
+      expect(install).toEqual([bridge, [
+        expect.stringContaining('--env=PATH=' + root), '--host', '/bin/sh', '-c', 'exec "$@"',
+        'aap-demo-host-command', 'pipx', 'install', 'aap-demo',
+      ], expect.anything()]);
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it('installs via pipx and updates the configured executable while preserving an unrelated checkout', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-maintenance-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const checkout = path.join(root, 'unrelated-checkout');
+    mkdirSync(path.join(checkout, '.git'), { recursive: true });
+    const marker = path.join(checkout, 'user-file.txt');
+    writeFileSync(marker, 'user changes');
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      installLocation: checkout,
+      openDashboardOnStartup: false,
+    };
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockResolvedValue({
+      exitCode: 0, stdout: '', stderr: '',
+    });
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.installCli')?.();
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.updateCli')?.();
+
+      expect(run.mock.calls.map(([command, args]) => [path.parse(command).name, args]))
+        .toContainEqual(['pipx', ['install', 'aap-demo']]);
+      expect(run).toHaveBeenCalledWith(executable, ['update'], expect.anything());
+      expect(run.mock.calls.some(([command, args]) =>
+        path.parse(command).name === 'git' || args?.some(arg => arg.includes(checkout)))).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe('user changes');
+      run.mockImplementation(async (_command, args) => {
+        if (args?.includes('update')) throw new Error('This CLI requires a pipx installation.');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.updateCli')?.();
+      expect(mockPodmanDesktopState.warningMessages).toContain(
+        'aap-demo update failed: This CLI requires a pipx installation.',
+      );
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
   it('combines async Python readiness with CRC eligibility without requiring Python for an installed CLI', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-readiness-'));
     temporaryRoots.push(root);

@@ -1,5 +1,5 @@
 import * as fs from 'node:fs/promises';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ExtensionContext, WebviewPanel } from '@podman-desktop/api';
@@ -11,8 +11,7 @@ import {
   type AapDemoSettings,
 } from './aap-demo-service';
 import { formatAapDemoActionError, formatCommandError } from './command-error';
-import { hasHostOpenAiKey } from './ao-key';
-import { getCliCheckoutAction } from './cli-checkout';
+import { readAoOpenAiKey } from './ao-key';
 import { CommandRunner, type CommandRunnerOptions } from './command-runner';
 import { detectCliVersion } from './cli-version';
 import { canInvokeCli, inspectPythonCliReadiness, missingCliMessage, shouldAutomaticallyInstallCli } from './cli-readiness';
@@ -33,14 +32,6 @@ import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
-import {
-  AAP_DEMO_REPOSITORY_URL,
-  installCliCommand,
-  installToolHint,
-  resolveBashCommand,
-  resolveAapDemoSourceLocation,
-  resolveInstallCliScriptPath,
-} from './install-script';
 import { parseStatusOutput } from './status-parser';
 import { formatStatusBarText } from './status-bar';
 import {
@@ -103,7 +94,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   const localExtensionCheckout = isLocalExtensionCheckout(extensionPath);
   const configuration = extensionApi.configuration.getConfiguration('aap-demo');
   const configuredCliPath = configuration.get('cliPath', 'aap-demo').trim() || 'aap-demo';
-  const installLocationSetting = configuration.get('installLocation', '~/.aap-demo/aap-demo');
   const extensionInstallLocationSetting = configuration.get(
     'extensionInstallLocation',
     '~/.aap-demo-podman-desktop-extension',
@@ -146,7 +136,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     '.aap-demo',
     'redhat-subscription-credentials',
   );
-  settings.subscriptionCredentialsFile = subscriptionCredentialsFile;
   const findValidPullSecret = async (): Promise<string | undefined> => {
     for (const candidate of pullSecretCandidates(settings.pullSecretPath)) {
       const contents = await readHostFile(runner, candidate, settings.pathValue, process.env);
@@ -345,7 +334,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       crcExtensionAvailable: isOpenShiftLocalExtensionAvailable(),
       crcPath,
       cliVersion: currentCliVersion,
-      installLocation: installLocationSetting,
       pullSecretExists: Boolean(resolvedPullSecretPath),
       pullSecretResolvedPath: resolvedPullSecretPath,
       ...settings,
@@ -399,7 +387,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         repairAlreadyAttempted: automaticCliRepairAttempted,
       })) {
         automaticCliRepairAttempted = true;
-        await runCliMaintenance('install', { reuseExistingSource: true });
+        await runCliMaintenance('install');
         return;
       }
 
@@ -592,102 +580,33 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   extensionContext.subscriptions.push({ dispose: () => clearInterval(statusPoll) });
   void runAction('status');
 
-  const runCliMaintenance = async (
-    mode: 'install' | 'update',
-    options: { reuseExistingSource?: boolean } = {},
-  ): Promise<void> => {
+  const installCliPackage = (options: CommandRunnerOptions) => {
+    const host = resolveHostCommand('pipx', settings.pathValue, process.env);
+    if (process.env.FLATPAK_ID && !host.argsPrefix.includes('--host')) {
+      throw new Error('Cannot run pipx on the host because flatpak-spawn is unavailable.');
+    }
+    const argsPrefix = forwardHostEnvironment(host.argsPrefix, options.env ?? {}, ['PATH']);
+    return runner.run(host.command, [...argsPrefix, 'install', 'aap-demo'], options);
+  };
+
+  const runCliMaintenance = async (mode: 'install' | 'update'): Promise<void> => {
     const action = mode === 'update' ? 'update-cli' : 'install-cli';
     const verb = mode === 'update' ? 'updated' : 'installed';
-    const installLocation = resolveAapDemoSourceLocation(installLocationSetting);
     const streamOptions: CommandRunnerOptions = {
       env: { ...process.env, PATH: settings.pathValue, QUIET: 'true' },
       onStdout: (chunk: string) => {
-        console.log(`[aap-demo install] ${chunk.trimEnd()}`);
+        console.log(`[aap-demo ${mode}] ${chunk.trimEnd()}`);
         void postDashboardMessage({ type: 'command-output', stream: 'stdout', text: cleanTerminalOutput(chunk) });
       },
       onStderr: (chunk: string) => {
-        console.warn(`[aap-demo install] ${chunk.trimEnd()}`);
+        console.warn(`[aap-demo ${mode}] ${chunk.trimEnd()}`);
         void postDashboardMessage({ type: 'command-output', stream: 'stderr', text: cleanTerminalOutput(chunk) });
       },
     };
     try {
-      const locationExists = existsSync(installLocation);
-      const gitMetadataExists = locationExists && existsSync(path.join(installLocation, '.git'));
-      const hasAapDemoSource = locationExists
-        && existsSync(path.join(installLocation, 'install.sh'))
-        && existsSync(path.join(installLocation, 'aap-demo.sh'));
-      const locationIsEmpty = locationExists
-        && lstatSync(installLocation).isDirectory()
-        && readdirSync(installLocation).length === 0;
-      const checkoutAction = getCliCheckoutAction(
-        mode,
-        locationExists,
-        gitMetadataExists,
-        hasAapDemoSource,
-        locationIsEmpty,
-        options.reuseExistingSource,
-      );
-
-      if (checkoutAction === 'missing') {
-        throw new Error(
-          `aap-demo checkout not found at ${installLocation}. Use Install aap-demo first.`,
-        );
-      }
-      if (checkoutAction === 'not-updatable') {
-        throw new Error(
-          `The aap-demo source at ${installLocation} can be reused to install, but it is not a Git checkout, so it cannot pull updates. Set aap-demo.installLocation to a Git checkout to use Update.`,
-        );
-      }
-      if (checkoutAction === 'refuse') {
-        throw new Error(
-          `Install location already exists and is not a recognizable aap-demo source or Git checkout: ${installLocation}. The folder was left unchanged. Set aap-demo.installLocation to another directory.`,
-        );
-      }
-      const runHostCommand = (
-        command: string,
-        args: readonly string[],
-        options = streamOptions,
-      ) => {
-        const resolvedCommand = resolveHostCommand(command, settings.pathValue, process.env);
-        const argsPrefix = forwardHostEnvironment(
-          resolvedCommand.argsPrefix,
-          options.env ?? process.env,
-          ['PATH'],
-        );
-        return runner.run(resolvedCommand.command, [...argsPrefix, ...args], options);
-      };
-      const verifyTool = async (command: string): Promise<void> => {
-        try {
-          await runHostCommand(command, ['--version'], { env: streamOptions.env });
-        } catch (error) {
-          const hint = installToolHint(command);
-          if (hint) throw new Error(hint);
-          throw error;
-        }
-      };
-      const bashCommand = resolveBashCommand(settings.pathValue);
-      if (!options.reuseExistingSource) await verifyTool('git');
-      if (process.platform !== 'win32') {
-        await verifyTool(bashCommand);
-      }
-      if (checkoutAction === 'pull') {
-        await runHostCommand('git', ['-C', installLocation, 'pull', '--ff-only']);
-      } else if (checkoutAction === 'clone') {
-        mkdirSync(path.dirname(installLocation), { recursive: true });
-        await runHostCommand('git', ['clone', AAP_DEMO_REPOSITORY_URL, installLocation]);
-      }
-      const installScriptPath = resolveInstallCliScriptPath(installLocation);
-      if (!installScriptPath) {
-        const expectedScript = process.platform === 'win32' ? 'powershell/install.ps1' : 'install.sh';
-        throw new Error(
-          `The aap-demo source at ${installLocation} does not contain ${expectedScript} after ${checkoutAction}. Check that aap-demo.installLocation points to the aap-demo repository checkout, then try again.`,
-        );
-      }
-      const installCommand = installCliCommand(installScriptPath);
-      const result = await runHostCommand(installCommand.command, installCommand.args, {
-        cwd: installLocation,
-        ...streamOptions,
-      });
+      const result = mode === 'install'
+        ? await installCliPackage(streamOptions)
+        : await service.run('update', undefined, streamOptions);
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
       await extensionApi.window.showInformationMessage(`aap-demo ${verb}. Refreshing status.`);
       await runAction('status');
@@ -809,17 +728,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     await runExtensionSourceOperation(pendingExtensionSourceOperation);
   };
 
-  const readSavedAoOpenAiKey = (): string | undefined => {
-    try {
-      const keyStats = lstatSync(aoLlmApiKeyFile);
-      if (!keyStats.isFile() || keyStats.isSymbolicLink() || keyStats.size === 0) return undefined;
-      const savedKey = readFileSync(aoLlmApiKeyFile, 'utf8').trim();
-      return savedKey || undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
   const runAddon = async (
     action: AddonAction,
     addon: string,
@@ -861,17 +769,11 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           return;
         }
       }
-      let openAiApiKey = process.env.OPENAI_API_KEY?.trim() || readSavedAoOpenAiKey();
-      const hostHasOpenAiKey = action === 'enable'
-        && addon === 'ao'
-        && llmProvider === 'external'
-        && !openAiApiKey
-        ? await hasHostOpenAiKey(runner, aoLlmApiKeyFile, settings.pathValue, process.env)
-        : false;
-      if (
-        action === 'enable' && addon === 'ao' && llmProvider === 'external' &&
-        !openAiApiKey && !hostHasOpenAiKey
-      ) {
+      const enableExternalAo = action === 'enable' && addon === 'ao' && llmProvider === 'external';
+      let openAiApiKey = enableExternalAo
+        ? await readAoOpenAiKey(runner, aoLlmApiKeyFile, settings.pathValue, process.env)
+        : undefined;
+      if (enableExternalAo && !openAiApiKey) {
         const enteredKey = await extensionApi.window.showInputBox({
           title: 'AO with OpenAI',
           prompt: 'Enter the OpenAI API key. aap-demo saves it locally with restricted file permissions.',
@@ -885,6 +787,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           return;
         }
         openAiApiKey = enteredKey.trim();
+        await saveHostFile(runner, aoLlmApiKeyFile, settings.pathValue, process.env, openAiApiKey);
       }
 
       const addonEnvironment: NodeJS.ProcessEnv = {
@@ -900,7 +803,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           addonEnvironment.AO_LLM_MODEL = aoLlmModel;
           addonEnvironment.AO_LLM_BASE_URL = aoLlmBaseUrl;
           addonEnvironment.AO_LLM_API_KEY_FILE = aoLlmApiKeyFile;
-          if (openAiApiKey) addonEnvironment.OPENAI_API_KEY = openAiApiKey;
+          if (openAiApiKey) addonEnvironment.AO_LLM_API_KEY = openAiApiKey;
         }
       }
 

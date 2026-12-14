@@ -1,19 +1,13 @@
 import type { CommandExecutor } from './aap-demo-service';
-import { resolveHostCommand } from './host-command';
+import { readHostFile } from './host-file';
 
-export async function hasHostOpenAiKey(
+export async function readAoOpenAiKey(
   executor: CommandExecutor,
   keyFile: string,
   pathValue: string | undefined,
   environment: NodeJS.ProcessEnv,
-): Promise<boolean> {
-  if (!environment.FLATPAK_ID) return false;
-
-  const command = resolveHostCommand('/usr/bin/test', pathValue, environment);
-  try {
-    await executor.run(command.command, [...command.argsPrefix, '-s', keyFile]);
-    return true;
-  } catch {
-    return false;
-  }
+): Promise<string | undefined> {
+  return environment.AO_LLM_API_KEY?.trim()
+    || environment.OPENAI_API_KEY?.trim()
+    || (await readHostFile(executor, keyFile, pathValue, environment))?.trim();
 }
