@@ -97,7 +97,7 @@ describe('PythonCliInstaller', () => {
     available.delete('winget --version');
     expect(await installer.run()).toMatchObject({
       status: 'failed', stage: 'python-manager',
-      message: expect.stringMatching(/py install 3.13[\s\S]*winget install 9NQ7512CXL7T -e/),
+      message: expect.stringMatching(/pymanager install 3\.13[\s\S]*winget install 9NQ7512CXL7T -e/),
     });
     expect(launch).not.toHaveBeenCalled();
   });

@@ -130,7 +130,7 @@ export class PythonCliInstaller {
       return this.failed(step, `Could not verify ${stageNames[step.stage]}.${restart}${cliRecovery}`);
     }
     if (step.stage === 'python-manager' && !await this.probe('winget', ['--version'])) {
-      return this.failed(step, 'WinGet is unavailable. Install App Installer from the Microsoft Store to enable WinGet, or install Python Install Manager directly from python.org. Open a fresh PowerShell and run py install 3.13, then retry setup.');
+      return this.failed(step, 'WinGet is unavailable. Install App Installer from the Microsoft Store to enable WinGet, or install Python Install Manager directly from python.org. After a direct install, open a fresh PowerShell and run pymanager install 3.13, then retry setup.');
     }
 
     try {
