@@ -624,6 +624,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         ? await installCliPackage(streamOptions)
         : await service.run('update', undefined, streamOptions);
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
+      if (mode === 'install') await refreshPrerequisites();
       await extensionApi.window.showInformationMessage(`aap-demo ${verb}. Refreshing status.`);
       await runAction('status');
     } catch (error) {
@@ -661,8 +662,11 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         message: result.message,
         checkAgain: result.status === 'started' || result.status === 'needs-refresh',
       };
-      if (result.status === 'complete') await runAction('status');
       await postDashboardMessage(pythonCliInstallMessage);
+      if (result.status === 'complete') {
+        await refreshPrerequisites();
+        await runAction('status');
+      }
     } catch (error) {
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action: 'install-cli', message });

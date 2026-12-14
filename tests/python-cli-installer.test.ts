@@ -133,6 +133,30 @@ describe('PythonCliInstaller', () => {
     expect(scriptOf(launch.mock.lastCall![0])).toContain('pipx install aap-demo');
   });
 
+  it('keeps an available legacy Python 3.13 and skips the manager bootstrap', async () => {
+    const { installer, launch, available } = fixture();
+    available.add('py -3.13 --version');
+    available.add('py -3.13 -m pipx --version');
+    available.add('pipx --version');
+    expect(await installer.run()).toMatchObject({ stage: 'aap-demo', status: 'started' });
+    expect(scriptOf(launch.mock.lastCall![0])).toContain('pipx install aap-demo');
+  });
+
+  it('uses pymanager to install and run 3.13 when the legacy py command shadows it', async () => {
+    const { installer, launch, available } = fixture();
+    available.add('pymanager install --help');
+    expect(await installer.run()).toMatchObject({ stage: 'python313', status: 'started' });
+    expect(scriptOf(launch.mock.lastCall![0])).toContain('pymanager install 3.13');
+    available.add('pymanager exec -V:3.13 --version');
+    expect(await installer.run(true)).toMatchObject({ stage: 'pipx', status: 'needs-refresh' });
+    const script = scriptOf(launch.mock.lastCall![0]);
+    expect(script).toContain('pymanager exec -V:3.13 -m pip install --user pipx');
+    expect(script).toContain('pymanager exec -V:3.13 -m pipx ensurepath');
+    available.add('pymanager exec -V:3.13 -m pipx --version');
+    available.add('pipx --version');
+    expect(await installer.run(true)).toMatchObject({ stage: 'aap-demo', status: 'started' });
+  });
+
   it('does not reinstall anything for an already usable configured CLI', async () => {
     const { installer, launch, available } = fixture();
     available.add('aap-demo --version');

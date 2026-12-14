@@ -145,7 +145,7 @@ describe('inspectPythonCliReadiness', () => {
     const executor: CommandExecutor = {
       async run(command, args = []) {
         calls.push({ command, args });
-        if (command === executable) throw new Error('Python setup is missing');
+        if (command !== configuredPath) throw new Error('Python setup is missing');
         return { exitCode: 0, stdout: '', stderr: '' };
       },
     };
@@ -161,6 +161,7 @@ describe('inspectPythonCliReadiness', () => {
     expect(calls).toEqual([
       { command: executable, args: ['install', '--help'] },
       { command: executable, args: ['-3.13', '--version'] },
+      { command: expect.stringMatching(/pymanager(?:\.exe)?$/i), args: ['install', '--help'] },
       { command: executable, args: ['-3.13', '-m', 'pipx', '--version'] },
       { command: configuredPath, args: ['--version'] },
     ]);

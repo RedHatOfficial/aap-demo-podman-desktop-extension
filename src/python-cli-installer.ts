@@ -4,6 +4,8 @@ import { resolveExecutablePath } from './executable-path';
 import {
   inspectWindowsPythonCliTools,
   nextWindowsPythonCliStep,
+  python313Args,
+  pythonManager313Args,
   type CommandProbe,
   type PythonCliInstallStage,
   type PythonCliInstallStep,
@@ -34,6 +36,8 @@ export function createPythonCliTerminalLaunchSpec(step: PythonCliInstallStep): T
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const script = [
     `$env:Path = (${readWindowsPath}, $env:Path | Where-Object { $_ }) -join ';'`,
+    "$env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'",
+    '$env:PYLAUNCHER_ALLOW_INSTALL = $null',
     ...step.commands.flatMap(({ command, args }) => [
       `Write-Host ${quote([command, ...args].join(' '))}`,
       `& ${[command, ...args].map(quote).join(' ')}`,
@@ -65,7 +69,12 @@ export async function refreshWindowsPythonCliPath(executor: CommandExecutor, bas
 
   const pipx = resolveExecutablePath('pipx', updatedPath);
   const py = resolveExecutablePath('py', updatedPath) ?? 'py';
-  const commands = pipx ? [[pipx], [py, '-3.13', '-m', 'pipx']] : [[py, '-3.13', '-m', 'pipx']];
+  const pymanager = resolveExecutablePath('pymanager', updatedPath) ?? 'pymanager';
+  const commands = [
+    ...(pipx ? [[pipx]] : []),
+    [py, ...python313Args, '-m', 'pipx'],
+    [pymanager, ...pythonManager313Args, '-m', 'pipx'],
+  ];
   for (const [command, ...prefix] of commands) {
     try {
       const result = await executor.run(command, [...prefix, 'environment', '--value', 'PIPX_BIN_DIR'], {

@@ -768,7 +768,11 @@ window.addEventListener('message', event => {
     writeOutput([message.stdout, message.stderr].filter(Boolean).join('\n'));
     const actionLabel = message.action === 'trust-ca' ? 'Fix SSL' : formatState(message.action ?? 'command');
     if (statusSummary) statusSummary.textContent = `${actionLabel} completed`;
-    if (message.action === 'install-cli') pythonCliCheckInProgress = false;
+    if (message.action === 'install-cli') {
+      pythonCliInstall = undefined;
+      pythonCliCheckInProgress = false;
+      if (installCli) installCli.disabled = false;
+    }
     if (message.action === 'update-cli' && updateCli) updateCli.disabled = false;
     if (message.action === 'update-extension' && updateExtension) {
       updateExtension.disabled = false;

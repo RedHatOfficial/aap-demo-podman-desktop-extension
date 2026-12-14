@@ -175,11 +175,13 @@ describe('extension activation', () => {
     mockPodmanDesktopState.configuration = { openDashboardOnStartup: false, crcPath: path.join(root, 'missing-crc') };
     const originalPath = process.env.PATH;
     let stage = 0;
+    const events: string[] = [];
     const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
       const invocation = args.join(' ');
       const executableName = path.parse(command).name;
       let stdout = '';
       if (executableName === 'powershell') stdout = root;
+      else if (executableName === 'pymanager') throw new Error('Standalone manager alias unavailable');
       else if (executableName === 'py') {
         if (stage === 0) throw new Error('Python manager unavailable');
         if (invocation.includes('-m pipx') && stage < 2) throw new Error('pipx unavailable');
@@ -187,12 +189,20 @@ describe('extension activation', () => {
       } else if (executableName === 'pipx' && stage < 2) throw new Error('pipx unavailable');
       else if (executableName === 'aap-demo') {
         if (path.dirname(command) !== bin) throw new Error('CLI unavailable');
+        if (args[0] === 'status') {
+          events.push('status');
+          throw new Error('CRC is unavailable');
+        }
         stdout = 'Cluster: stopped';
       }
       return { exitCode: 0, stdout, stderr: '' };
     });
     const terminal = vi.spyOn(runtimeInstaller.systemTerminalLauncher, 'launch').mockResolvedValue(undefined);
-    const postMessage = vi.fn(async (_message: unknown) => true);
+    const postMessage = vi.fn(async (message: { type?: string; action?: string }) => {
+      if (message.type === 'python-cli-install-complete') events.push('complete');
+      if (message.type === 'command-error' && message.action === 'status' && events.includes('status')) events.push('status-error');
+      return true;
+    });
     const receive = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
     vi.mocked(window.createWebviewPanel).mockReturnValue({
       webview: { postMessage, onDidReceiveMessage: receive },
@@ -218,9 +228,46 @@ describe('extension activation', () => {
       await dispatch({ type: 'check-python-cli' });
       expect(terminal).toHaveBeenCalledTimes(3);
       expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'python-cli-install-complete', stage: 'aap-demo' }));
+      expect(events).toEqual(['complete', 'status', 'status-error']);
       const statusCall = run.mock.calls.find(([command, args]) => command === executable && args?.[0] === 'status');
       expect(statusCall?.[2]?.env?.PATH?.split(path.delimiter)[0]).toBe(bin);
       expect(process.env.PATH).toBe(originalPath);
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('publishes POSIX CLI availability even if cluster status fails after installation', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-posix-setup-'));
+    temporaryRoots.push(root);
+    const configuredCliPath = path.join(root, 'aap-demo');
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = { cliPath: configuredCliPath, openDashboardOnStartup: false };
+    const events: string[] = [];
+    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+      if (path.basename(command) === 'pipx' && args[0] === 'install') createCliExecutable(root);
+      if (command === configuredCliPath && args[0] === 'status') throw new Error('CRC is unavailable');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const postMessage = vi.fn(async (message: { type?: string; action?: string; prerequisites?: { cli: { available: boolean } } }) => {
+      if (message.type === 'command-result' && message.action === 'install-cli') events.push('installed');
+      if (message.type === 'prerequisites' && message.prerequisites?.cli.available) events.push('available');
+      if (message.type === 'command-error' && message.action === 'status') events.push('status-error');
+      return true;
+    });
+    const receive = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
+    vi.mocked(window.createWebviewPanel).mockReturnValue({
+      webview: { postMessage, onDidReceiveMessage: receive },
+      onDidDispose: (callback: () => void) => ({ dispose: callback }),
+    } as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      const dispatch = receive.mock.calls[0][0];
+      await dispatch({ type: 'install-cli' });
+      expect(events).toEqual(['installed', 'available', 'status-error']);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }
