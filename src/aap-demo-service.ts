@@ -3,6 +3,7 @@ import type {
   CommandRunnerOptions,
 } from './command-runner';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
+import { cleanTerminalOutput } from './terminal-output';
 
 export type AapDemoAction = 'create' | 'start' | 'deploy' | 'stop' | 'destroy' | 'status' | 'idle' | 'diagnose' | 'repair' | 'trust-ca' | 'update';
 export type AddonAction = 'enable' | 'disable';
@@ -48,7 +49,19 @@ export class AapDemoService {
       : () => cliPath.trim() || 'aap-demo';
   }
 
-  run(
+  async supportsTrustCa(): Promise<boolean> {
+    try {
+      const options = this.withSettings({ timeout: 10_000 });
+      const host = this.resolveCliCommand(options.env);
+      const result = await this.executor.run(host.command, [...host.argsPrefix, '--help'], options);
+      const help = cleanTerminalOutput(`${result.stdout}\n${result.stderr}`);
+      return result.exitCode === 0 && /^[ \t]*trust-ca(?:[ \t]|$)/m.test(help);
+    } catch {
+      return false;
+    }
+  }
+
+  async run(
     action: AapDemoAction,
     idleState?: boolean,
     options?: CommandRunnerOptions,
@@ -70,7 +83,7 @@ export class AapDemoService {
     );
   }
 
-  runAddon(
+  async runAddon(
     action: AddonAction,
     addon: string,
     options?: CommandRunnerOptions,
@@ -115,6 +128,9 @@ export class AapDemoService {
       this.settings.pathValue,
       environment,
     );
+    if (!command.argsPrefix.includes('--host')) {
+      throw new Error('Cannot run aap-demo on the host. Install or restore flatpak-spawn and try again.');
+    }
     return {
       command: command.command,
       argsPrefix: this.withFlatpakHostEnvironment(command.argsPrefix, env),
@@ -148,14 +164,18 @@ export class AapDemoService {
     options?: CommandRunnerOptions,
     skipInteractiveTrustSetup = true,
     skipCache = false,
-  ): CommandRunnerOptions | undefined {
+  ): CommandRunnerOptions {
     const configuredEnvironment: NodeJS.ProcessEnv = {
       ...(options?.env ?? process.env),
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
       QUIET: 'true',
     };
-    delete configuredEnvironment.PULL_SECRET_PATH;
+    // An explicit unset also survives the Windows shim's parent-environment merge.
+    for (const key of Object.keys(configuredEnvironment)) {
+      if (key.toUpperCase() === 'PULL_SECRET_PATH') delete configuredEnvironment[key];
+    }
+    configuredEnvironment.PULL_SECRET_PATH = undefined;
     if (skipInteractiveTrustSetup) {
       configuredEnvironment.AAP_DEMO_TRUST_CA = 'false';
     }

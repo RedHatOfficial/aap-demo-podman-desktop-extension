@@ -13,6 +13,7 @@ export {};
 interface DashboardStatusMessage {
   type: 'status';
   status: AapDemoStatus;
+  supportsTrustCa: boolean;
 }
 
 interface DashboardPrerequisitesMessage {
@@ -448,7 +449,7 @@ function renderAddons(status: AapDemoStatus): void {
   if (!addonActions.childElementCount) addonActions.append(emptyMessage('No add-on actions available.'));
 }
 
-function renderStatus(status: AapDemoStatus): void {
+function renderStatus(status: AapDemoStatus, supportsTrustCa: boolean): void {
   const state = formatState(status.cluster.state);
   if (statusState) statusState.textContent = state;
   if (statusDot) statusDot.className = `status-dot ${status.cluster.state}`;
@@ -462,7 +463,7 @@ function renderStatus(status: AapDemoStatus): void {
   if (toolVersion) toolVersion.textContent = `CLI: ${status.toolVersion ?? 'unknown'}`;
   renderRoutes(status);
   renderCredentials(status);
-  if (fixSslButton) fixSslButton.hidden = !shouldShowFixSsl(status);
+  if (fixSslButton) fixSslButton.hidden = !shouldShowFixSsl(status, supportsTrustCa);
   renderAddons(status);
 }
 
@@ -647,6 +648,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'cli-missing') {
+    if (fixSslButton) fixSslButton.hidden = true;
     handleCliMissing(
       { statusState, statusDot, statusSummary, toolVersion, installCli, updateCli },
       writeOutput,
@@ -658,7 +660,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'status') {
-    renderStatus(message.status);
+    renderStatus(message.status, message.supportsTrustCa);
     return;
   }
   if (message.type === 'extension-update-available') {

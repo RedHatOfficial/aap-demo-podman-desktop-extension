@@ -9,27 +9,32 @@ describe('shouldShowFixSsl', () => {
       routes: [],
       credentials: [],
       addons: [],
-    })).toBe(true);
+    }, true)).toBe(true);
     expect(shouldShowFixSsl({
       cluster: { state: 'running' },
       ingressCaTrust: 'unknown',
       routes: [],
       credentials: [],
       addons: [],
-    })).toBe(true);
+    }, true)).toBe(true);
     expect(shouldShowFixSsl({
       cluster: { state: 'running' },
       ingressCaTrust: 'trusted',
       routes: [],
       credentials: [],
       addons: [],
-    })).toBe(false);
+    }, true)).toBe(false);
     expect(shouldShowFixSsl({
       cluster: { state: 'stopped' },
       ingressCaTrust: 'not-trusted',
       routes: [],
       credentials: [],
       addons: [],
-    })).toBe(false);
+    }, true)).toBe(false);
+  });
+  it('hides repair when the configured CLI lacks the command', () => {
+    expect(shouldShowFixSsl({
+      cluster: { state: 'running' }, ingressCaTrust: 'not-trusted', routes: [], credentials: [], addons: [],
+    }, false)).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { CommandRunner } from '../src/command-runner';
 import { activate } from '../src/extension';
+import * as trustTerminal from '../src/trust-ca-terminal';
 import {
   mockPodmanDesktopState,
   resetMockPodmanDesktopApi,
@@ -53,6 +54,46 @@ afterEach(() => {
 });
 
 describe('extension activation', () => {
+  it('checks public CLI help before offering or executing Fix SSL', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-trust-gate-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
+    let help = 'Commands:\n  status    Print TLS information';
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => ({
+      exitCode: 0, stderr: '',
+      stdout: command === executable && args.includes('--help') ? help : 'Cluster: running\nTLS:\nSystem trust: not trusted',
+    }));
+    const terminal = vi.spyOn(trustTerminal, 'launchTrustCaInTerminal').mockResolvedValue(undefined);
+    const postMessage = vi.fn(async () => true);
+    const onDidReceiveMessage = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
+    vi.mocked(window.createWebviewPanel).mockReturnValue({
+      webview: { postMessage, onDidReceiveMessage },
+      onDidDispose: (callback: () => void) => ({ dispose: callback }),
+    } as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      const dispatch = onDidReceiveMessage.mock.calls[0][0];
+      await dispatch({ type: 'run', action: 'status' });
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'status', supportsTrustCa: false }));
+      await dispatch({ type: 'run', action: 'trust-ca' });
+      expect(run.mock.calls.some(([, args]) => args?.includes('trust-ca'))).toBe(false);
+      expect(terminal).not.toHaveBeenCalled();
+      help += '\n  trust-ca    Repair ingress trust';
+      await dispatch({ type: 'run', action: 'status' });
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'status', supportsTrustCa: true }));
+      await dispatch({ type: 'run', action: 'trust-ca' });
+      if (process.platform === 'darwin') expect(terminal).toHaveBeenCalledWith(executable, expect.any(String));
+      else expect(run).toHaveBeenCalledWith(executable, ['trust-ca'], expect.anything());
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
   it('installs pipx packages on the Flatpak host using the augmented PATH', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-flatpak-install-'));
     temporaryRoots.push(root);

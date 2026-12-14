@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -40,6 +40,39 @@ afterEach(() => {
 });
 
 describe('AapDemoService', () => {
+  it('refuses to update in the Flatpak sandbox when the host bridge is missing', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor, 'aap-demo', {
+      pathValue: '', environment: { FLATPAK_ID: 'PodmanDesktop' },
+    });
+    // Stub lookup so this also exercises the missing bridge on real Flatpak systems.
+    const paths = await import('../src/executable-path');
+    const lookup = vi.spyOn(paths, 'resolveExecutablePath').mockReturnValue(undefined);
+    try {
+      await expect(service.run('update')).rejects.toThrow(/flatpak-spawn/);
+      expect(executor.calls).toEqual([]);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('recognizes the public recovery command from the configured CLI help on the host', async () => {
+    const { directory, executable } = createExecutable('flatpak-spawn');
+    const run = vi.fn().mockResolvedValueOnce({
+      exitCode: 0, stdout: 'Commands:\n  trust-ca     Repair ingress CA', stderr: '',
+    }).mockResolvedValueOnce({
+      exitCode: 0, stdout: 'Commands:\n  status       Show trust-ca information', stderr: '',
+    }).mockRejectedValueOnce(new Error('CLI unavailable'));
+    const service = new AapDemoService({ run }, '/custom/aap-demo', {
+      pathValue: directory, environment: { FLATPAK_ID: 'PodmanDesktop' },
+    });
+    await expect(service.supportsTrustCa()).resolves.toBe(true);
+    expect(run).toHaveBeenCalledWith(executable, expect.arrayContaining([
+      '--env=PATH=' + directory, '--host', '/custom/aap-demo', '--help',
+    ]), expect.anything());
+    await expect(service.supportsTrustCa()).resolves.toBe(false);
+    await expect(service.supportsTrustCa()).resolves.toBe(false);
+  });
   it.each([
     ['create', ['create']],
     ['start', ['start']],
@@ -188,7 +221,7 @@ describe('AapDemoService', () => {
       CRC_MEMORY: '24576',
       AAP_DEMO_TRUST_CA: 'false',
     });
-    expect(executor.calls[0]?.options?.env).not.toHaveProperty('PULL_SECRET_PATH');
+    expect(executor.calls[0]?.options?.env?.PULL_SECRET_PATH).toBeUndefined();
   });
 
   it('passes the external model API key in the native CLI environment', async () => {

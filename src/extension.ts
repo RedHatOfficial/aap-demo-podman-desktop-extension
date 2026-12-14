@@ -402,9 +402,15 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return;
     }
 
+    if (action === 'trust-ca' && !await service.supportsTrustCa()) {
+      const message = 'The configured aap-demo CLI does not advertise the trust-ca recovery command in --help.';
+      await postDashboardMessage({ type: 'command-error', action, message });
+      await extensionApi.window.showWarningMessage(message);
+      return;
+    }
     if (action === 'trust-ca' && process.platform === 'darwin') {
       try {
-        await launchTrustCaInTerminal(cliPath, settings.pathValue ?? process.env.PATH ?? '');
+        await launchTrustCaInTerminal(resolveCliPath(), settings.pathValue ?? process.env.PATH ?? '');
         await postDashboardMessage({
           type: 'trust-ca-terminal-opened',
           action,
@@ -531,6 +537,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         await postDashboardMessage({
           type: 'status',
           status,
+          supportsTrustCa: Boolean(panel && status.cluster.state === 'running' && status.ingressCaTrust
+            && status.ingressCaTrust !== 'trusted' && await service.supportsTrustCa()),
         });
         await refreshPrerequisites();
         return;
