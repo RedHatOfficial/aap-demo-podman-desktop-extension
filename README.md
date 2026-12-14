@@ -32,11 +32,11 @@ reachable registry.
 
 ## Requirements
 
-The `aap-demo` CLI is a Python package installed and updated with pipx. Provide
-Python 3.13 and pipx on the host running Podman Desktop. On macOS and Linux,
-install Python using the host's package manager or the
-[official Python downloads](https://www.python.org/downloads/), then install
-pipx using the host's package manager or the
+The `aap-demo` CLI is a Python package installed and updated with pipx. On
+Windows, the guided setup installs Python 3.13 when needed. On macOS and Linux,
+use the Python version supported by your host; current pipx requires Python
+3.11 or newer, while `aap-demo` supports Python 3.9 or newer. Install pipx using
+the host's package manager or the
 [official pipx instructions](https://pipx.pypa.io/stable/installation/), then
 run `pipx ensurepath` and restart the terminal or Podman Desktop so it sees the
 updated PATH. The dashboard's **Install aap-demo** action shows platform
