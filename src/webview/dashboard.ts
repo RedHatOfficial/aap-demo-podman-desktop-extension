@@ -1,10 +1,16 @@
 import type { AapDemoStatus } from '../status-parser';
 import type { PrerequisiteStatus } from '../prerequisites';
 import { isValidPullSecret } from '../pull-secret';
-import { isDashboardCopyResultMessage, safeExternalUrl, unwrapDashboardMessage } from '../dashboard-protocol';
+import {
+  isDashboardCopyResultMessage,
+  isDashboardPythonCliInstallMessage,
+  safeExternalUrl,
+  unwrapDashboardMessage,
+  type DashboardPythonCliInstallMessage,
+} from '../dashboard-protocol';
 import { acquireDesktopApi, type DesktopApi } from './desktop-api';
 import { getAddonTogglePresentation, renderableAddons } from './addon-ui';
-import { handleCliMissing } from './cli-ui';
+import { handleCliMissing, renderCliActions, renderPythonCliInstall } from './cli-ui';
 import { copyText } from './clipboard';
 import { shouldShowFixSsl } from './ssl-ui';
 
@@ -104,6 +110,7 @@ const addonActions = document.querySelector<HTMLDivElement>('#addon-actions');
 const prerequisiteList = document.querySelector<HTMLDivElement>('#prerequisite-list');
 const installCli = document.querySelector<HTMLButtonElement>('#install-cli');
 const updateCli = document.querySelector<HTMLButtonElement>('#update-cli');
+const checkPythonCli = document.querySelector<HTMLButtonElement>('#check-python-cli');
 const setupExtension = document.querySelector<HTMLButtonElement>('#setup-extension');
 const updateExtension = document.querySelector<HTMLButtonElement>('#update-extension');
 const pullSecretSetup = document.querySelector<HTMLButtonElement>('#pull-secret-setup');
@@ -131,6 +138,8 @@ const deployPrerequisitesMessage = document.querySelector<HTMLParagraphElement>(
 const deployPrerequisitesClose = document.querySelector<HTMLButtonElement>('#deploy-prerequisites-close');
 let idleState = true;
 let copyRequestSequence = 0;
+let pythonCliInstall: DashboardPythonCliInstallMessage | undefined;
+let pythonCliCheckInProgress = false;
 interface PendingCopyRequest {
   requestId: string;
   resolve: (copied: boolean) => void;
@@ -278,7 +287,9 @@ deployPrerequisitesClose?.addEventListener('click', closeDeployPrerequisitesDial
 
 function postAction(action: string, idleStateValue?: boolean): void {
   const label = action === 'trust-ca' ? 'Fix SSL' : action;
-  if (statusSummary) statusSummary.textContent = `Running ${label}...`;
+  if (statusSummary && (action !== 'status' || (!pythonCliInstall && !pythonCliCheckInProgress))) {
+    statusSummary.textContent = `Running ${label}...`;
+  }
   postToHost({ type: 'run', action, idleState: idleStateValue });
 }
 
@@ -453,7 +464,7 @@ function renderStatus(status: AapDemoStatus, supportsTrustCa: boolean): void {
   const state = formatState(status.cluster.state);
   if (statusState) statusState.textContent = state;
   if (statusDot) statusDot.className = `status-dot ${status.cluster.state}`;
-  if (statusSummary) {
+  if (statusSummary && !pythonCliInstall && !pythonCliCheckInProgress) {
     const clusterName = status.cluster.name ? ` (${status.cluster.name})` : '';
     statusSummary.textContent = `${status.infra ?? 'Infrastructure unknown'}${clusterName}`;
   }
@@ -478,7 +489,7 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
       // Command output is collapsed by default, so keep the recovery path visible here.
       helpText: prerequisites.cli.available
         ? undefined
-        : 'Click Install aap-demo below to clone or reuse the aap-demo source and run its installer.',
+        : 'Select Install aap-demo to set up the Python CLI with pipx.',
       helpUrl: undefined,
       actionLabel: undefined,
     },
@@ -551,15 +562,11 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
     }
     prerequisiteList.append(row);
   }
-  if (installCli) {
-    installCli.hidden = prerequisites.cli.available;
-    installCli.disabled = false;
-    installCli.title = 'Clone or reuse the aap-demo source and run install.sh';
+  if (prerequisites.cli.available && pythonCliInstall?.type === 'python-cli-install-failed') {
+    pythonCliInstall = undefined;
   }
-  if (updateCli) {
-    updateCli.hidden = !prerequisites.cli.available;
-    updateCli.disabled = false;
-    updateCli.title = 'Pull the latest aap-demo checkout and run install.sh';
+  if (!pythonCliInstall && !pythonCliCheckInProgress) {
+    renderCliActions({ installCli, updateCli }, prerequisites.cli.available);
   }
   if (pullSecretSetup) {
     pullSecretSetup.hidden = prerequisites.pullSecret.exists;
@@ -582,8 +589,17 @@ idleToggle?.addEventListener('click', () => {
 });
 
 installCli?.addEventListener('click', () => {
-  if (statusSummary) statusSummary.textContent = 'Running install.sh...';
+  if (statusSummary) statusSummary.textContent = 'Checking Python and pipx for aap-demo...';
+  installCli.disabled = true;
+  pythonCliCheckInProgress = true;
   postToHost({ type: 'install-cli' });
+});
+
+checkPythonCli?.addEventListener('click', () => {
+  if (statusSummary) statusSummary.textContent = 'Checking the Python CLI setup...';
+  checkPythonCli.disabled = true;
+  pythonCliCheckInProgress = true;
+  postToHost({ type: 'check-python-cli' });
 });
 
 updateCli?.addEventListener('click', () => {
@@ -633,6 +649,13 @@ window.addEventListener('message', event => {
     }
     return;
   }
+  if (isDashboardPythonCliInstallMessage(unwrappedMessage)) {
+    pythonCliCheckInProgress = false;
+    pythonCliInstall = unwrappedMessage.type === 'python-cli-install-complete' ? undefined : unwrappedMessage;
+    renderPythonCliInstall({ statusSummary, installCli, updateCli, checkPythonCli }, unwrappedMessage);
+    if (unwrappedMessage.type === 'python-cli-install-failed') writeOutput(unwrappedMessage.message);
+    return;
+  }
   const message = unwrappedMessage as DashboardStatusMessage | DashboardPrerequisitesMessage | DashboardExtensionMessage | DashboardRuntimeRequiredMessage | DashboardRuntimeInstallUnavailableMessage | DashboardRuntimeTerminalOpenedMessage | DashboardTrustCaTerminalOpenedMessage | DashboardExtensionSetupCompleteMessage | DashboardPahTokenRequestMessage | DashboardPullSecretRequestMessage | DashboardDeployPrerequisitesMessage | DashboardCommandMessage | DashboardCliMessage;
   if (!message || typeof message !== 'object' || typeof message.type !== 'string') return;
   if (message.type === 'pah-token-request') {
@@ -652,6 +675,7 @@ window.addEventListener('message', event => {
     handleCliMissing(
       { statusState, statusDot, statusSummary, toolVersion, installCli, updateCli },
       writeOutput,
+      Boolean(pythonCliInstall) || pythonCliCheckInProgress,
     );
     return;
   }
@@ -744,6 +768,7 @@ window.addEventListener('message', event => {
     writeOutput([message.stdout, message.stderr].filter(Boolean).join('\n'));
     const actionLabel = message.action === 'trust-ca' ? 'Fix SSL' : formatState(message.action ?? 'command');
     if (statusSummary) statusSummary.textContent = `${actionLabel} completed`;
+    if (message.action === 'install-cli') pythonCliCheckInProgress = false;
     if (message.action === 'update-cli' && updateCli) updateCli.disabled = false;
     if (message.action === 'update-extension' && updateExtension) {
       updateExtension.disabled = false;
@@ -753,7 +778,11 @@ window.addEventListener('message', event => {
   }
   if (message.type === 'command-error') {
     writeOutput(message.message ?? 'Command failed.');
-    if (message.action === 'install-cli' && installCli) installCli.disabled = false;
+    if (message.action === 'install-cli') {
+      pythonCliCheckInProgress = false;
+      if (installCli) installCli.disabled = false;
+      if (checkPythonCli) checkPythonCli.disabled = false;
+    }
     if (message.action === 'status' && fixSslButton) fixSslButton.hidden = true;
     if (message.action === 'update-cli' && updateCli) updateCli.disabled = false;
     if (message.action === 'setup-extension' || message.action === 'update-extension') {

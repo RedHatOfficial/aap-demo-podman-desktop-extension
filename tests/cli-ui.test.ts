@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handleCliMissing } from '../src/webview/cli-ui';
+import { handleCliMissing, renderCliActions, renderPythonCliInstall } from '../src/webview/cli-ui';
 
 describe('handleCliMissing', () => {
   it('reveals the install action and reports that the CLI is missing', () => {
@@ -17,13 +17,49 @@ describe('handleCliMissing', () => {
 
     expect(ui.installCli.hidden).toBe(false);
     expect(ui.installCli.disabled).toBe(false);
-    expect(ui.installCli.title).toBe('Clone or reuse the aap-demo source and run install.sh');
+    expect(ui.installCli.title).toMatch(/Python.*pipx/);
     expect(ui.updateCli.hidden).toBe(true);
     expect(ui.statusState.textContent).toBe('CLI not installed');
     expect(ui.statusSummary.textContent).toBe('Install aap-demo in the Status box to get started.');
     expect(ui.toolVersion.textContent).toBe('CLI: not installed');
-    expect(output).toEqual([
-      'The aap-demo CLI is missing. Use Install aap-demo in the Status box to clone or reuse the repository source and run its installer.',
-    ]);
+    expect(output[0]).toContain('pipx');
+  });
+});
+
+describe('CLI setup actions', () => {
+  const makeUi = () => ({
+    statusSummary: { textContent: '' },
+    installCli: { hidden: true, disabled: false, title: '' },
+    updateCli: { hidden: true, disabled: false, title: '' },
+    checkPythonCli: { hidden: true, disabled: false, title: '' },
+  });
+
+  it('offers Install for a missing CLI and Update for a configured CLI using availability alone', () => {
+    const ui = makeUi();
+    renderCliActions(ui, false);
+    expect(ui.installCli).toMatchObject({ hidden: false, disabled: false, title: expect.stringMatching(/Python.*pipx/) });
+    expect(ui.updateCli.hidden).toBe(true);
+    renderCliActions(ui, true);
+    expect(ui.installCli.hidden).toBe(true);
+    expect(ui.updateCli).toMatchObject({ hidden: false, title: expect.stringContaining('aap-demo update') });
+  });
+
+  it('shows Check again only for an open terminal and restores Install after a failed stage', () => {
+    const ui = makeUi();
+    renderPythonCliInstall(ui, { type: 'python-cli-install-progress', stage: 'pipx', message: 'Opening PowerShell' });
+    expect(ui.statusSummary.textContent).toBe('Opening PowerShell');
+    expect(ui.installCli.disabled).toBe(true);
+    expect(ui.checkPythonCli.hidden).toBe(true);
+    renderPythonCliInstall(ui, { type: 'python-cli-install-needs-refresh', stage: 'pipx', message: 'Open a fresh PowerShell' });
+    expect(ui.statusSummary.textContent).toBe('Open a fresh PowerShell');
+    expect(ui.checkPythonCli).toMatchObject({ hidden: false, disabled: false });
+    renderPythonCliInstall(ui, { type: 'python-cli-install-failed', stage: 'pipx', message: 'Retry setup' });
+    expect(ui.statusSummary.textContent).toBe('Retry setup');
+    expect(ui.installCli).toMatchObject({ hidden: false, disabled: false });
+    expect(ui.checkPythonCli.hidden).toBe(true);
+    renderPythonCliInstall(ui, { type: 'python-cli-install-complete', stage: 'aap-demo', message: 'CLI ready' });
+    expect(ui.statusSummary.textContent).toBe('CLI ready');
+    expect(ui.installCli.hidden).toBe(true);
+    expect(ui.updateCli.hidden).toBe(false);
   });
 });

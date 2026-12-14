@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { CommandRunner } from '../src/command-runner';
 import { activate } from '../src/extension';
+import * as runtimeInstaller from '../src/runtime-installer';
 import * as trustTerminal from '../src/trust-ca-terminal';
 import {
   mockPodmanDesktopState,
@@ -94,7 +95,7 @@ describe('extension activation', () => {
     }
   });
 
-  it('installs pipx packages on the Flatpak host using the augmented PATH', async () => {
+  it.skipIf(process.platform === 'win32')('installs pipx packages on the Flatpak host using the augmented PATH', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-flatpak-install-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -140,11 +141,13 @@ describe('extension activation', () => {
     const subscriptions: Array<{ dispose?: () => void }> = [];
     try {
       await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
-      await mockPodmanDesktopState.commandHandlers.get('aap-demo.installCli')?.();
+      if (process.platform !== 'win32') await mockPodmanDesktopState.commandHandlers.get('aap-demo.installCli')?.();
       await mockPodmanDesktopState.commandHandlers.get('aap-demo.updateCli')?.();
 
-      expect(run.mock.calls.map(([command, args]) => [path.parse(command).name, args]))
-        .toContainEqual(['pipx', ['install', 'aap-demo']]);
+      if (process.platform !== 'win32') {
+        expect(run.mock.calls.map(([command, args]) => [path.parse(command).name, args]))
+          .toContainEqual(['pipx', ['install', 'aap-demo']]);
+      }
       expect(run).toHaveBeenCalledWith(executable, ['update'], expect.anything());
       expect(run.mock.calls.some(([command, args]) =>
         path.parse(command).name === 'git' || args?.some(arg => arg.includes(checkout)))).toBe(false);
@@ -157,6 +160,67 @@ describe('extension activation', () => {
       expect(mockPodmanDesktopState.warningMessages).toContain(
         'aap-demo update failed: This CLI requires a pipx installation.',
       );
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('checks staged Windows setup through the dashboard and uses the discovered pipx path for later commands', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-windows-install-'));
+    temporaryRoots.push(root);
+    const bin = path.join(root, 'pipx-bin');
+    mkdirSync(bin);
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = { openDashboardOnStartup: false, crcPath: path.join(root, 'missing-crc') };
+    const originalPath = process.env.PATH;
+    let stage = 0;
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+      const invocation = args.join(' ');
+      const executableName = path.parse(command).name;
+      let stdout = '';
+      if (executableName === 'powershell') stdout = root;
+      else if (executableName === 'py') {
+        if (stage === 0) throw new Error('Python manager unavailable');
+        if (invocation.includes('-m pipx') && stage < 2) throw new Error('pipx unavailable');
+        if (invocation.includes('PIPX_BIN_DIR')) stdout = bin;
+      } else if (executableName === 'pipx' && stage < 2) throw new Error('pipx unavailable');
+      else if (executableName === 'aap-demo') {
+        if (path.dirname(command) !== bin) throw new Error('CLI unavailable');
+        stdout = 'Cluster: stopped';
+      }
+      return { exitCode: 0, stdout, stderr: '' };
+    });
+    const terminal = vi.spyOn(runtimeInstaller.systemTerminalLauncher, 'launch').mockResolvedValue(undefined);
+    const postMessage = vi.fn(async (_message: unknown) => true);
+    const receive = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
+    vi.mocked(window.createWebviewPanel).mockReturnValue({
+      webview: { postMessage, onDidReceiveMessage: receive },
+      onDidDispose: (callback: () => void) => ({ dispose: callback }),
+    } as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      const dispatch = receive.mock.calls[0][0];
+      await dispatch({ type: 'install-cli' });
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'python-cli-install-needs-refresh', stage: 'python-manager' }));
+      stage = 1;
+      await dispatch({ type: 'install-cli' });
+      expect(terminal).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls.some(([, , options]) => options?.env?.PYTHON_MANAGER_AUTOMATIC_INSTALL === 'false')).toBe(true);
+      await dispatch({ type: 'check-python-cli' });
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'python-cli-install-needs-refresh', stage: 'pipx' }));
+      stage = 2;
+      await dispatch({ type: 'check-python-cli' });
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'python-cli-install-progress', stage: 'aap-demo' }));
+      const { executable } = createCliExecutable(bin);
+      await dispatch({ type: 'check-python-cli' });
+      expect(terminal).toHaveBeenCalledTimes(3);
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'python-cli-install-complete', stage: 'aap-demo' }));
+      const statusCall = run.mock.calls.find(([command, args]) => command === executable && args?.[0] === 'status');
+      expect(statusCall?.[2]?.env?.PATH?.split(path.delimiter)[0]).toBe(bin);
+      expect(process.env.PATH).toBe(originalPath);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }

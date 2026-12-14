@@ -1,4 +1,5 @@
 import type { AddonAction, AapDemoAction } from './aap-demo-service';
+import type { PythonCliInstallStage } from './python-cli-setup';
 
 export type AoLlmProvider = 'external' | 'ollama' | 'none';
 
@@ -15,9 +16,10 @@ const supportedActions = new Set<AapDemoAction>([
   'trust-ca',
 ]);
 
-export type DashboardMessage =
+export type DashboardRequestMessage =
   | { type: 'ready' }
   | { type: 'install-cli' }
+  | { type: 'check-python-cli' }
   | { type: 'update-cli' }
   | { type: 'update-extension' }
   | { type: 'setup-extension' }
@@ -31,6 +33,22 @@ export type DashboardMessage =
   | { type: 'run'; action: AapDemoAction; idleState?: boolean }
   | { type: 'addon'; action: AddonAction; addon: string; llmProvider?: AoLlmProvider }
   | { type: 'open-url'; url: string };
+
+const pythonCliInstallMessageTypes = [
+  'python-cli-install-progress',
+  'python-cli-install-needs-refresh',
+  'python-cli-install-complete',
+  'python-cli-install-failed',
+] as const;
+
+export interface DashboardPythonCliInstallMessage {
+  type: typeof pythonCliInstallMessageTypes[number];
+  stage: PythonCliInstallStage;
+  message: string;
+  checkAgain?: boolean;
+}
+
+export type DashboardMessage = DashboardRequestMessage | DashboardPythonCliInstallMessage;
 
 export type DashboardCopyResultMessage = {
   type: 'copy-result';
@@ -92,10 +110,24 @@ export function unwrapDashboardMessage(message: unknown): unknown {
 }
 
 export function isDashboardMessage(message: unknown): message is DashboardMessage {
+  return isDashboardRequestMessage(message) || isDashboardPythonCliInstallMessage(message);
+}
+
+export function isDashboardPythonCliInstallMessage(message: unknown): message is DashboardPythonCliInstallMessage {
   if (typeof message !== 'object' || message === null) return false;
-  const candidate = message as Partial<DashboardMessage>;
+  const candidate = message as Partial<DashboardPythonCliInstallMessage>;
+  return candidate.type !== undefined && pythonCliInstallMessageTypes.includes(candidate.type)
+    && candidate.stage !== undefined && ['python-manager', 'python313', 'pipx', 'aap-demo'].includes(candidate.stage)
+    && typeof candidate.message === 'string'
+    && (candidate.checkAgain === undefined || typeof candidate.checkAgain === 'boolean');
+}
+
+export function isDashboardRequestMessage(message: unknown): message is DashboardRequestMessage {
+  if (typeof message !== 'object' || message === null) return false;
+  const candidate = message as Partial<DashboardRequestMessage>;
   if (candidate.type === 'ready') return true;
   if (candidate.type === 'install-cli') return true;
+  if (candidate.type === 'check-python-cli') return true;
   if (candidate.type === 'update-cli') return true;
   if (candidate.type === 'update-extension') return true;
   if (candidate.type === 'setup-extension') return true;

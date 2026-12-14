@@ -14,9 +14,15 @@ import { formatAapDemoActionError, formatCommandError } from './command-error';
 import { readAoOpenAiKey } from './ao-key';
 import { CommandRunner, type CommandRunnerOptions } from './command-runner';
 import { detectCliVersion } from './cli-version';
-import { canInvokeCli, inspectPythonCliReadiness, missingCliMessage, shouldAutomaticallyInstallCli } from './cli-readiness';
+import {
+  canInvokeCli,
+  createPythonCliCommandProbe,
+  inspectPythonCliReadiness,
+  missingCliMessage,
+  shouldAutomaticallyInstallCli,
+} from './cli-readiness';
 import { applyCrcResourceSettings } from './crc-config';
-import { isDashboardMessage, type AoLlmProvider } from './dashboard-protocol';
+import { isDashboardRequestMessage, type AoLlmProvider, type DashboardPythonCliInstallMessage } from './dashboard-protocol';
 import { augmentPath, resolveConfiguredExecutable, resolveExecutablePath } from './executable-path';
 import { openExternalUrl } from './external-open';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
@@ -28,6 +34,7 @@ import {
   getRuntimeInstallPlan,
   launchRuntimeInstall,
 } from './runtime-installer';
+import { PythonCliInstaller, refreshWindowsPythonCliPath } from './python-cli-installer';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
@@ -118,12 +125,13 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     'galaxy-token',
   );
   const crcPath = configuration.get('crcPath', 'crc');
+  const initialPath = augmentPath();
   const settings: AapDemoSettings = {
     cpus: configuration.get('cpus', 8),
     environment: process.env,
     pullSecretPath: configuration.get('pullSecretPath', ''),
     memory: configuration.get('memory', 24_576),
-    pathValue: augmentPath(),
+    pathValue: process.platform === 'win32' ? await refreshWindowsPythonCliPath(runner, initialPath) : initialPath,
     skipCache: true,
   };
   const pullSecretFile = settings.pullSecretPath?.trim() || path.join(
@@ -625,7 +633,64 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     }
   };
 
-  const runInstall = async (): Promise<void> => runCliMaintenance('install');
+  const pythonCliInstaller = new PythonCliInstaller(
+    (command, args) => createPythonCliCommandProbe(settings.pathValue ?? '', process.env, process.platform, runner)(command, args),
+    undefined,
+    configuredCliPath,
+  );
+  let pythonCliInstallMessage: DashboardPythonCliInstallMessage | undefined;
+  let pythonCliInstallInProgress = false;
+  const runWindowsPythonCliInstall = async (checkAgain = false): Promise<void> => {
+    if (pythonCliInstallInProgress || (checkAgain && !pythonCliInstallMessage?.checkAgain)) return;
+    pythonCliInstallInProgress = true;
+    try {
+      if (!panel) await extensionApi.commands.executeCommand('aap-demo.openDashboard');
+      if (checkAgain || !pythonCliInstallMessage?.checkAgain) {
+        settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
+      }
+      const result = await pythonCliInstaller.run(checkAgain);
+      const messageTypes = {
+        started: 'python-cli-install-progress',
+        'needs-refresh': 'python-cli-install-needs-refresh',
+        complete: 'python-cli-install-complete',
+        failed: 'python-cli-install-failed',
+      } as const;
+      pythonCliInstallMessage = {
+        type: messageTypes[result.status],
+        stage: result.stage,
+        message: result.message,
+        checkAgain: result.status === 'started' || result.status === 'needs-refresh',
+      };
+      if (result.status === 'complete') await runAction('status');
+      await postDashboardMessage(pythonCliInstallMessage);
+    } catch (error) {
+      const message = formatCommandError(error);
+      await postDashboardMessage({ type: 'command-error', action: 'install-cli', message });
+      await extensionApi.window.showWarningMessage(`aap-demo setup failed: ${message}`);
+    } finally {
+      pythonCliInstallInProgress = false;
+    }
+  };
+
+  const runInstall = async (): Promise<void> => {
+    if (process.platform === 'win32') {
+      await runWindowsPythonCliInstall();
+      return;
+    }
+    const readiness = await inspectPythonCliReadiness(
+      configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
+    );
+    if (readiness.pipx) {
+      await runCliMaintenance('install');
+      return;
+    }
+    const message = [
+      'Install pipx using the guidance below, open a fresh terminal, then retry Install aap-demo. If Podman Desktop still cannot find pipx, restart Podman Desktop to reload PATH.',
+      ...readiness.installGuidance,
+    ].join('\n');
+    const posted = await postDashboardMessage({ type: 'python-cli-install-failed', stage: 'pipx', message });
+    if (!posted) await extensionApi.window.showWarningMessage(message);
+  };
   const runUpdate = async (): Promise<void> => runCliMaintenance('update');
 
   type ExtensionSourceOperation = 'setup-extension' | 'update-extension';
@@ -875,26 +940,31 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         setupAvailable: !localExtensionCheckout,
       });
       await refreshPrerequisites();
+      if (pythonCliInstallMessage && pythonCliInstallMessage.type !== 'python-cli-install-complete') {
+        await postDashboardMessage(pythonCliInstallMessage);
+      }
       void runAction('status');
     };
     const messageSubscription = panel.webview.onDidReceiveMessage(async message => {
-      if (isDashboardMessage(message) && message.type === 'pah-token-response') {
+      if (isDashboardRequestMessage(message) && message.type === 'pah-token-response') {
         const resolveToken = pahTokenResolver;
         pahTokenResolver = undefined;
         resolveToken?.(message.token);
         return;
       }
-      if (isDashboardMessage(message) && message.type === 'pull-secret-response') {
+      if (isDashboardRequestMessage(message) && message.type === 'pull-secret-response') {
         const resolvePullSecret = pullSecretResolver;
         pullSecretResolver = undefined;
         resolvePullSecret?.(message.pullSecret);
         return;
       }
-      if (isDashboardMessage(message)) {
+      if (isDashboardRequestMessage(message)) {
         if (message.type === 'ready') {
           void initializeDashboard();
         } else if (message.type === 'install-cli') {
           await runInstall();
+        } else if (message.type === 'check-python-cli') {
+          if (process.platform === 'win32') await runWindowsPythonCliInstall(true);
         } else if (message.type === 'update-cli') {
           await runUpdate();
         } else if (message.type === 'update-extension') {

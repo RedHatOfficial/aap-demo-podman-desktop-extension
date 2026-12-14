@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDashboardMessage, safeExternalUrl, unwrapDashboardMessage } from '../src/dashboard-protocol';
+import { isDashboardMessage, isDashboardRequestMessage, safeExternalUrl, unwrapDashboardMessage } from '../src/dashboard-protocol';
 
 describe('safeExternalUrl', () => {
   it('returns only normalized HTTP(S) URLs for external navigation', () => {
@@ -25,6 +25,20 @@ describe('isDashboardMessage', () => {
 
   it('accepts an install CLI request from the dashboard', () => {
     expect(isDashboardMessage({ type: 'install-cli' })).toBe(true);
+    expect(isDashboardMessage({ type: 'check-python-cli' })).toBe(true);
+  });
+
+  it.each([
+    'python-cli-install-progress',
+    'python-cli-install-needs-refresh',
+    'python-cli-install-complete',
+    'python-cli-install-failed',
+  ])('accepts a typed host message for %s', type => {
+    const message = { type, stage: 'pipx', message: 'Pipx setup message' };
+    expect(isDashboardMessage(message)).toBe(true);
+    expect(isDashboardRequestMessage(message)).toBe(false);
+    expect(isDashboardMessage({ ...message, stage: 'crc' })).toBe(false);
+    expect(isDashboardMessage({ ...message, message: undefined })).toBe(false);
   });
 
   it('accepts an update CLI request from the dashboard', () => {

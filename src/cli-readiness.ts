@@ -1,13 +1,41 @@
 import type { CommandExecutor } from './aap-demo-service';
 import { resolveExecutablePath } from './executable-path';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
-import { inspectWindowsPythonCliTools, pipxInstallGuidance, type PythonCliToolState } from './python-cli-setup';
+import { inspectWindowsPythonCliTools, pipxInstallGuidance, type CommandProbe, type PythonCliToolState } from './python-cli-setup';
 
 export interface PythonCliReadiness {
   aapDemo: boolean;
   pipx: boolean;
   windows?: PythonCliToolState;
   installGuidance: string[];
+}
+
+export function createPythonCliCommandProbe(
+  pathValue: string,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  executor: CommandExecutor,
+): CommandProbe {
+  const probeEnv: NodeJS.ProcessEnv = { ...environment, PATH: pathValue, PYTHONUTF8: '1' };
+  if (platform === 'win32') {
+    probeEnv.PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false';
+    probeEnv.PYLAUNCHER_ALLOW_INSTALL = undefined;
+  }
+  return async (command, args) => {
+    if (environment.FLATPAK_ID && !resolveExecutablePath('flatpak-spawn', pathValue, { platform })) {
+      return false;
+    }
+    const host = resolveHostCommand(command, pathValue, environment, platform);
+    try {
+      const result = await executor.run(host.command, [
+        ...forwardHostEnvironment(host.argsPrefix, { PATH: pathValue }, ['PATH']),
+        ...args,
+      ], { env: probeEnv, timeout: 10_000 });
+      return result.exitCode === 0;
+    } catch {
+      return false;
+    }
+  };
 }
 
 /** Read-only tool probes; installers belong to explicit maintenance actions. */
@@ -18,22 +46,7 @@ export async function inspectPythonCliReadiness(
   platform: NodeJS.Platform,
   executor: CommandExecutor,
 ): Promise<PythonCliReadiness> {
-  const probe = async (command: string, args: readonly string[]): Promise<boolean> => {
-    if (environment.FLATPAK_ID && !resolveExecutablePath('flatpak-spawn', pathValue, { platform })) {
-      return false;
-    }
-    const host = resolveHostCommand(command, pathValue, environment, platform);
-    try {
-      const result = await executor.run(host.command, [
-        ...forwardHostEnvironment(host.argsPrefix, { PATH: pathValue }, ['PATH']),
-        ...args,
-      ], { env: { ...environment, PATH: pathValue, PYTHONUTF8: '1' }, timeout: 10_000 });
-      return result.exitCode === 0;
-    } catch {
-      return false;
-    }
-  };
-
+  const probe = createPythonCliCommandProbe(pathValue, environment, platform, executor);
   if (platform === 'win32') {
     const windows = await inspectWindowsPythonCliTools(probe, configuredPath);
     return { aapDemo: windows.aapDemo, pipx: windows.pipx, windows, installGuidance: [] };

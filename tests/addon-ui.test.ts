@@ -112,9 +112,10 @@ describe('getAddonTogglePresentation', () => {
     expect(stopPosition).toBeGreaterThan(startPosition);
   });
 
-  it('offers the install script when the aap-demo CLI is unavailable', () => {
+  it('includes the CLI setup controls in the dashboard', () => {
     expect(dashboardHtml).toContain('id="install-cli"');
     expect(dashboardHtml).toContain('Install aap-demo');
+    expect(dashboardHtml).toContain('id="check-python-cli"');
     expect(dashboardHtml).toContain('id="update-cli"');
     expect(dashboardHtml).toContain('Update aap-demo');
     expect(dashboardHtml).toContain('id="update-extension"');
@@ -148,13 +149,8 @@ describe('getAddonTogglePresentation', () => {
 
   it('shows CLI recovery guidance directly in the prerequisite list', () => {
     expect(dashboardSource).toContain(
-      "Click Install aap-demo below to clone or reuse the aap-demo source and run its installer.",
+      'Select Install aap-demo to set up the Python CLI with pipx.',
     );
-  });
-
-  it('restores the CLI install button when installation fails', () => {
-    expect(dashboardSource).toContain("message.action === 'install-cli' && installCli");
-    expect(dashboardSource).toContain('installCli.disabled = false');
   });
 
   it('keeps detailed command errors out of the one-line status summary', () => {
@@ -164,12 +160,6 @@ describe('getAddonTogglePresentation', () => {
   it('cleans terminal control sequences before streaming command output', () => {
     expect(extensionSource).toContain("import { cleanTerminalOutput } from './terminal-output'");
     expect(extensionSource).toContain('cleanTerminalOutput(chunk)');
-  });
-
-  it('keeps Install aap-demo visible when the CLI is missing', () => {
-    expect(dashboardSource).toContain(
-      'installCli.hidden = prerequisites.cli.available',
-    );
   });
 
   it('offers local extension setup and runtime recovery actions', () => {

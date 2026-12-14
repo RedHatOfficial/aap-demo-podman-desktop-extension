@@ -23,7 +23,8 @@ export async function inspectWindowsPythonCliTools(
   const pythonManager = await commandProbe('py', ['install', '--help']);
   const python313 = await commandProbe('py', ['-3.13', '--version']);
   const pipx = await commandProbe('py', ['-3.13', '-m', 'pipx', '--version']);
-  const aapDemo = await commandProbe(configuredCliPath || 'aap-demo', ['--version']);
+  const cli = configuredCliPath || 'aap-demo';
+  const aapDemo = await commandProbe(cli, ['--version']) || await commandProbe(cli, ['version']);
 
   return { pythonManager, python313, pipx, aapDemo };
 }
