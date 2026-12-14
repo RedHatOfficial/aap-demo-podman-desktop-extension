@@ -60,6 +60,16 @@ describe('inspectWindowsPythonCliTools', () => {
     ]);
     expect(state).toEqual({ pythonManager: true, python313: true, pipx: false, aapDemo: true });
   });
+
+  it('probes the configured CLI executable when one is supplied', async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    await inspectWindowsPythonCliTools(async (command, args) => {
+      calls.push({ command, args });
+      return command === 'C:\\Tools\\aap-demo.exe';
+    }, 'C:\\Tools\\aap-demo.exe');
+
+    expect(calls.at(-1)).toEqual({ command: 'C:\\Tools\\aap-demo.exe', args: ['--version'] });
+  });
 });
 
 describe('pipxInstallGuidance', () => {
