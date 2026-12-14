@@ -2,7 +2,12 @@
 
 - Status: Accepted
 - Date: 2026-10-03
-- Updated: 2026-10-13
+- Updated: 2026-12-14
+
+The source-checkout CLI installation and update decisions below are superseded
+by [ADR-010](010-python-cli-installation-and-fix-ssl-compatibility.md). The
+remaining resource settings, host execution, credential handling, and dashboard
+decisions in this ADR remain in effect.
 
 ## Context
 
