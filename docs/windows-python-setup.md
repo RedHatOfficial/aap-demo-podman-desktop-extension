@@ -128,6 +128,7 @@ advertises the `trust-ca` recovery command. The currently published Python
 package does not advertise that command; upstream tracks package support in
 [aap-demo issue #476](https://github.com/RedHatOfficial/aap-demo/issues/476).
 The `trust.install_ca` setting controls certificate trust installation during
-deployment; it is not itself a standalone repair command. Continue to use the
-CLI's deployment flow to install configured trust, or update the package when
-upstream ships the recovery command.
+deployment; it is not itself a standalone repair command. On an existing
+cluster, this setting alone does not repair trust. Use the CLI's `trust-ca`
+recovery command only when the installed release advertises it; the extension
+shows **Fix SSL** based on that capability.
