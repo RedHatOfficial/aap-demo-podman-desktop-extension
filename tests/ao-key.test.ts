@@ -24,7 +24,7 @@ describe('readAoOpenAiKey', () => {
     }
   });
 
-  it('resolves the Python state directory from the Flatpak host environment', async () => {
+  it.each(['/host/state', '/host/state '])('uses the literal Python state directory "%s" from the Flatpak host', async state => {
     const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-ao-host-'));
     const bridge = path.join(directory, 'flatpak-spawn');
     writeFileSync(bridge, '');
@@ -33,8 +33,8 @@ describe('readAoOpenAiKey', () => {
     const executor = { run: async (command: string, args: readonly string[] = []) => {
       expect(command).toBe(bridge);
       calls.push([...args]);
-      const stdout = args.includes('/host/state/aap-demo/addons/ao/llm-api-key') ? 'saved-key'
-        : args.some(arg => arg.includes('XDG_STATE_HOME')) ? '/home/test\0\0/host/state\0' : '';
+      const stdout = args.includes(state + '/aap-demo/addons/ao/llm-api-key') ? 'saved-key'
+        : args.some(arg => arg.includes('XDG_STATE_HOME')) ? '/home/test\0\0' + state + '\0' : '';
       return { exitCode: 0, stdout, stderr: '' };
     } };
     try {

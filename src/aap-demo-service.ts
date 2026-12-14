@@ -36,6 +36,26 @@ export interface CommandExecutor {
 
 export type CliPathResolver = string | (() => string);
 
+function helpListsTrustCa(help: string): boolean {
+  // argparse prints subcommand choices after the program name and optional flags.
+  const usage = help.match(/^usage:[^\n]*(?:\n[ \t]+[^\n]*)*/im)?.[0];
+  const positionalUsage = usage?.replace(/\[[^\]]*\]/g, '');
+  const commands = positionalUsage?.match(/^usage:\s+\S+\s+\{([\w,-]+)\}/i)?.[1];
+  if (commands?.split(',').includes('trust-ca')) return true;
+
+  let inCommandList = false;
+  for (const line of help.split('\n')) {
+    if (/^\S/.test(line)) {
+      inCommandList = /^(?:cluster|(?:available )?(?:sub)?commands|positional arguments):?$/i.test(line.trim());
+    } else if (inCommandList) {
+      if (/^[ \t]+trust-ca(?:$|\t+\S| {2,}\S)/.test(line)) return true;
+      const choices = line.match(/^[ \t]+\{([\w,-]+)\}(?:\s|$)/)?.[1];
+      if (choices?.split(',').includes('trust-ca')) return true;
+    }
+  }
+  return false;
+}
+
 export class AapDemoService {
   private readonly cliPathResolver: () => string;
 
@@ -54,8 +74,8 @@ export class AapDemoService {
       const options = this.withSettings({ timeout: 10_000 });
       const host = this.resolveCliCommand(options.env);
       const result = await this.executor.run(host.command, [...host.argsPrefix, '--help'], options);
-      const help = cleanTerminalOutput(`${result.stdout}\n${result.stderr}`);
-      return result.exitCode === 0 && /^[ \t]*trust-ca(?:[ \t]|$)/m.test(help);
+      const help = cleanTerminalOutput(`${result.stdout}\n${result.stderr}`.replace(/\r\n/g, '\n'));
+      return result.exitCode === 0 && helpListsTrustCa(help);
     } catch {
       return false;
     }

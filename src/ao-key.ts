@@ -5,7 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 function pythonKeyPath(home: string, demoDir: string, xdgState: string, paths: typeof path.posix): string {
-  const stateDir = demoDir || paths.join(xdgState.trim() || paths.join(home, '.local', 'state'), 'aap-demo');
+  const stateHome = xdgState.trim() ? xdgState : paths.join(home, '.local', 'state');
+  const stateDir = demoDir || paths.join(stateHome, 'aap-demo');
   const root = stateDir === '~' ? home : stateDir.replace(/^~[/\\]/, () => home + paths.sep);
   return paths.join(root, 'addons', 'ao', 'llm-api-key');
 }

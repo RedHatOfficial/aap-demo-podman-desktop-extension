@@ -73,6 +73,20 @@ describe('AapDemoService', () => {
     await expect(service.supportsTrustCa()).resolves.toBe(false);
     await expect(service.supportsTrustCa()).resolves.toBe(false);
   });
+
+  it.each([
+    ['bare prose', 'trust-ca is unavailable in this release.', false],
+    ['indented prose', 'Commands:\n  status     Show status\n  trust-ca is unavailable in this release.', false],
+    ['notes', 'Notes:\n  trust-ca        is unavailable', false],
+    ['option choices', 'usage: aap-demo [--topic {status,trust-ca}]\noptions:\n  --topic {status,trust-ca}', false],
+    ['legacy Bash list', 'Cluster\n  repair            Repair the cluster\n  trust-ca          Repair ingress certificate trust only', true],
+    ['argparse usage', 'usage: aap-demo [-h] {status,trust-ca} ...', true],
+    ['argparse positional choices', 'positional arguments:\n  {status,trust-ca}\n', true],
+    ['other command', 'usage: aap-demo {status,trust-ca-test} ...', false],
+  ])('detects trust-ca from %s', async (_label, help, expected) => {
+    const run = vi.fn().mockResolvedValue({ exitCode: 0, stdout: help, stderr: '' });
+    await expect(new AapDemoService({ run }).supportsTrustCa()).resolves.toBe(expected);
+  });
   it.each([
     ['create', ['create']],
     ['start', ['start']],
