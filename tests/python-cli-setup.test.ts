@@ -17,9 +17,9 @@ describe('nextWindowsPythonCliStep', () => {
       commands: [
         { command: 'winget', args: ['install', '--id', 'Python.Python.3.13', '--exact', '--source', 'winget', '--interactive'] },
         { command: 'py', args: ['-3.13', '--version'] },
-        { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', 'pipx'] },
+        { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', '--index-url', 'https://pypi.org/simple', '--only-binary=:all:', 'pipx'] },
         { command: 'py', args: ['-3.13', '-m', 'pipx', 'ensurepath'] },
-        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', 'aap-demo'] },
+        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo'] },
       ],
     });
   });
@@ -33,9 +33,9 @@ describe('nextWindowsPythonCliStep', () => {
     })).toEqual({
       stage: 'pipx',
       commands: [
-        { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', 'pipx'] },
+        { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', '--index-url', 'https://pypi.org/simple', '--only-binary=:all:', 'pipx'] },
         { command: 'py', args: ['-3.13', '-m', 'pipx', 'ensurepath'] },
-        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', 'aap-demo'] },
+        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo'] },
       ],
     });
   });

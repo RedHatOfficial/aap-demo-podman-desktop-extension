@@ -296,8 +296,8 @@ describe('extension activation', () => {
       const spec = terminal.mock.calls[0][0];
       const script = Buffer.from(spec.args[spec.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
       expect(script).toContain('winget install --id Python.Python.3.13 --exact --source winget --interactive');
-      expect(script).toContain('py -3.13 -m pip install --user pipx');
-      expect(script).toContain('py -3.13 -m pipx install aap-demo');
+      expect(script).toContain('py -3.13 -m pip install --user --index-url https://pypi.org/simple --only-binary=:all: pipx');
+      expect(script).toContain('py -3.13 -m pipx install --index-url https://pypi.org/simple --pip-args --only-binary=:all: aap-demo');
       expect(script).not.toMatch(/pymanager|pipx\.exe|--silent/i);
       await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'python-cli-install-failed', stage: 'python313' }),

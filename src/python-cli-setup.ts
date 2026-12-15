@@ -15,13 +15,21 @@ export interface PythonCliInstallStep {
 export type CommandProbe = (command: string, args: readonly string[]) => Promise<boolean>;
 
 export const python313Args = ['-3.13'] as const;
+const pypiIndexArgs = ['--index-url', 'https://pypi.org/simple'] as const;
+const wheelOnlyPipArgs = ['--only-binary=:all:'] as const;
 
 /** Run pipx through Python so Windows never invokes its generated exe shim. */
 export function pipxActionCommand(
   _state: PythonCliToolState,
   action: 'install' | 'reinstall' | 'upgrade',
 ): { command: string; args: string[] } {
-  return { command: 'py', args: [...python313Args, '-m', 'pipx', action, 'aap-demo'] };
+  if (action === 'reinstall') {
+    return { command: 'py', args: [...python313Args, '-m', 'pipx', action, 'aap-demo'] };
+  }
+  return {
+    command: 'py',
+    args: [...python313Args, '-m', 'pipx', action, ...pypiIndexArgs, '--pip-args', wheelOnlyPipArgs.join(' '), 'aap-demo'],
+  };
 }
 
 /** Read-only checks for tools used by the Windows Python/pipx installation flow. */
@@ -62,7 +70,7 @@ export function nextWindowsPythonCliStep(state: PythonCliToolState): PythonCliIn
   if (!state.pipx) {
     addStage('pipx');
     commands.push(
-      { command: 'py', args: [...python313Args, '-m', 'pip', 'install', '--user', 'pipx'] },
+      { command: 'py', args: [...python313Args, '-m', 'pip', 'install', '--user', ...pypiIndexArgs, ...wheelOnlyPipArgs, 'pipx'] },
       { command: 'py', args: [...python313Args, '-m', 'pipx', 'ensurepath'] },
     );
   }

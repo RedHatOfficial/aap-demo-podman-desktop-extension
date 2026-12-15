@@ -38,7 +38,7 @@ pipx's current Python 3.11+ requirement.
 Bootstrap pipx with Python 3.13 and add its application directory to PATH:
 
 ```powershell
-py -3.13 -m pip install --user pipx
+py -3.13 -m pip install --user --index-url https://pypi.org/simple --only-binary=:all: pipx
 py -3.13 -m pipx ensurepath
 ```
 
@@ -46,7 +46,7 @@ Close PowerShell and open a fresh session so it picks up the PATH change. Then
 install and check the CLI:
 
 ```powershell
-pipx install aap-demo
+pipx install --index-url https://pypi.org/simple --pip-args '--only-binary=:all:' aap-demo
 aap-demo version
 ```
 
