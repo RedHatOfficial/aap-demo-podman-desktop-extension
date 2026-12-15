@@ -18,6 +18,12 @@ export function renderableAddons<T extends { name: string }>(addons: T[]): T[] {
   return sortAddons(addons).filter(addon => !HIDDEN_ADDONS.has(addon.name));
 }
 
+export function getAddonsToDeploy(addons: Array<{ name: string; state: AddonToggleState }>): string[] {
+  return renderableAddons(addons)
+    .filter(addon => addon.state === 'disabled')
+    .map(addon => addon.name);
+}
+
 function addonDisplayName(name: string): string {
   if (name === 'portal') return 'portal (Helm)';
   if (name === 'portal-operator') return 'portal operator (amd64 only)';

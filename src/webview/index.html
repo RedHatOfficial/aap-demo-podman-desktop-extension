@@ -32,6 +32,9 @@
       .action-group { display: flex; flex: 0 1 auto; flex-wrap: wrap; min-width: 0; gap: 8px; }
        .middle-actions [data-action="start"] { margin-left: 18px; }
       .addon-actions { margin: 0; }
+      .addon-bulk-actions { align-items: center; margin: 0 0 10px; }
+      .addon-bulk-actions[hidden] { display: none; }
+      .addon-bulk-actions select { max-width: 260px; padding: 7px; border: 1px solid #596675; border-radius: 5px; color: inherit; background: #20262d; }
       .addon-control { display: flex; align-items: center; gap: 8px; }
       .ao-provider-actions { flex-wrap: wrap; }
       button { border: 1px solid #596675; border-radius: 5px; padding: 8px 12px; color: inherit; background: #2b333d; cursor: pointer; }
@@ -135,6 +138,15 @@
       </div>
       <section class="card addons-card">
         <h2>Addons <span class="heading-note">(green means enabled and grey means disabled)</span></h2>
+        <div class="actions addon-bulk-actions" id="addon-bulk-actions" hidden>
+          <select id="addon-bulk-ao-provider" aria-label="AO provider for Deploy all">
+            <option value="">Choose AO provider</option>
+            <option value="external">AO with OpenAI</option>
+            <option value="ollama">AO with Ollama</option>
+            <option value="none">AO with no AI</option>
+          </select>
+          <button class="primary" id="deploy-all-addons" type="button">Deploy all add-ons</button>
+        </div>
         <div class="actions addon-actions" id="addon-actions"><p class="empty">No add-on actions available.</p></div>
       </section>
       <div class="grid">

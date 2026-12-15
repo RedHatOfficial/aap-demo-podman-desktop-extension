@@ -622,6 +622,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           status,
           supportsTrustCa: Boolean(panel && status.cluster.state === 'running' && status.ingressCaTrust
             && status.ingressCaTrust !== 'trusted' && await service.supportsTrustCa()),
+          supportsDeployAllAddons: process.platform !== 'win32',
         });
         await refreshPrerequisites();
         return;
@@ -973,14 +974,18 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     action: AddonAction,
     addon: string,
     llmProvider?: AoLlmProvider,
-  ): Promise<void> => {
+    options: { showNotifications?: boolean } = {},
+  ): Promise<boolean> => {
+    const showNotifications = options.showNotifications !== false;
     const unsupportedMessage = action === 'enable'
       ? getAddonUnsupportedMessage(addon, process.platform)
       : undefined;
     if (unsupportedMessage) {
       await postDashboardMessage({ type: 'command-error', action, addon, message: unsupportedMessage });
-      await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${unsupportedMessage}`);
-      return;
+      if (showNotifications) {
+        await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${unsupportedMessage}`);
+      }
+      return false;
     }
 
     if (!await canInvokeConfiguredCli()) {
@@ -990,7 +995,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       await postDashboardMessage({ type: 'cli-missing' });
       await refreshPrerequisites();
       await postDashboardMessage({ type: 'command-error', action, addon, message });
-      return;
+      return false;
     }
 
     try {
@@ -1001,16 +1006,18 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         const enteredToken = await requestPahToken();
         if (enteredToken === undefined) {
           await runAction('status');
-          return;
+          return false;
         }
         try {
           await saveHostFile(runner, galaxyTokenFile, settings.pathValue, process.env, enteredToken.trim());
         } catch (error) {
           const message = formatCommandError(error);
           await postDashboardMessage({ type: 'command-error', action, addon, message });
-          await extensionApi.window.showWarningMessage(`Could not save the Private Automation Hub token: ${message}`);
+          if (showNotifications) {
+            await extensionApi.window.showWarningMessage(`Could not save the Private Automation Hub token: ${message}`);
+          }
           await runAction('status');
-          return;
+          return false;
         }
       }
       const enableExternalAo = action === 'enable' && addon === 'ao' && llmProvider === 'external';
@@ -1028,7 +1035,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         });
         if (enteredKey === undefined) {
           await runAction('status');
-          return;
+          return false;
         }
         openAiApiKey = enteredKey.trim();
         await saveHostFile(runner, aoLlmApiKeyFile, settings.pathValue, process.env, openAiApiKey);
@@ -1076,15 +1083,55 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           : llmProvider === 'none'
             ? ' with no AI'
             : '';
-      await extensionApi.window.showInformationMessage(
-        `AAP Demo add-on ${addon}${action === 'enable' ? providerLabel : ''} ${action}d.`,
-      );
+      if (showNotifications) {
+        await extensionApi.window.showInformationMessage(
+          `AAP Demo add-on ${addon}${action === 'enable' ? providerLabel : ''} ${action}d.`,
+        );
+      }
       await runAction('status');
+      return true;
     } catch (error) {
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action, addon, message });
-      await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${message}`);
+      if (showNotifications) {
+        await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${message}`);
+      }
       await runAction('status');
+      return false;
+    }
+  };
+
+  const runAllAddons = async (addons: string[], aoLlmProvider?: AoLlmProvider): Promise<void> => {
+    if (process.platform === 'win32') {
+      await postDashboardMessage({
+        type: 'addon-batch-result',
+        succeeded: [],
+        failed: addons,
+        message: 'Deploy all add-ons is not available on Windows.',
+      });
+      return;
+    }
+
+    const succeeded: string[] = [];
+    const failed: string[] = [];
+    for (const addon of addons) {
+      const enabled = await runAddon(
+        'enable',
+        addon,
+        addon === 'ao' ? aoLlmProvider : undefined,
+        { showNotifications: false },
+      );
+      (enabled ? succeeded : failed).push(addon);
+    }
+
+    const message = failed.length
+      ? `Deployed ${succeeded.length} of ${addons.length} add-ons. Failed or skipped: ${failed.join(', ')}. See command output for details.`
+      : `Deployed all ${succeeded.length} add-ons.`;
+    await postDashboardMessage({ type: 'addon-batch-result', succeeded, failed, message });
+    if (failed.length) {
+      await extensionApi.window.showWarningMessage(`AAP Demo add-ons: ${message}`);
+    } else {
+      await extensionApi.window.showInformationMessage(`AAP Demo add-ons: ${message}`);
     }
   };
 
@@ -1197,6 +1244,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           await postDashboardMessage({ type: 'copy-result', requestId: message.requestId, copied });
         } else if (message.type === 'addon') {
           await runAddon(message.action, message.addon, message.llmProvider);
+        } else if (message.type === 'deploy-all-addons') {
+          await runAllAddons(message.addons, message.aoLlmProvider);
         } else if (message.type === 'open-url') {
           try {
             await openExternalUrl(message.url, runner, settings.pathValue, process.env);

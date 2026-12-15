@@ -331,7 +331,7 @@ describe('extension activation', () => {
     const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
       if (command !== executable) throw new Error('Python launcher is unavailable');
       if (args[0] === 'enable') {
-        return { exitCode: 0, stdout: '["ao","eda-playground","fleet","keycloak","monitoring"]', stderr: '' };
+        return { exitCode: 0, stdout: '["ao","eda-playground","fleet","keycloak","monitoring","product-demos"]', stderr: '' };
       }
       if (args.join(' ') === '--output json config get addons.enabled') {
         return { exitCode: 0, stdout: '["fleet","keycloak"]', stderr: '' };
@@ -379,6 +379,7 @@ describe('extension activation', () => {
         { name: 'fleet', state: 'enabled' },
         { name: 'keycloak', state: 'enabled' },
         { name: 'monitoring', state: 'disabled' },
+        ...(process.platform === 'win32' ? [] : [{ name: 'product-demos', state: 'disabled' }]),
       ]);
       expect(postedMessages.find(message => message.type === 'status')?.status?.credentials).toEqual([
         { namespace: 'Keycloak (aap-lab)', username: 'admin', password: 'console-password' },
@@ -411,7 +412,7 @@ describe('extension activation', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'win32')('blocks the Windows EDA Playground enable request with the upstream port issue', async () => {
+  it.skipIf(process.platform !== 'win32')('blocks Windows Bash-only add-on enable requests with their upstream port issues', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-windows-eda-playground-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -422,7 +423,7 @@ describe('extension activation', () => {
       if (command !== executable) throw new Error('Configured CLI is unavailable');
       if (args[0] === 'status') return { exitCode: 0, stdout: 'Cluster: stopped', stderr: '' };
       if (args[0] === 'enable' && args[1] === '--output') {
-        return { exitCode: 0, stdout: '["eda-playground"]', stderr: '' };
+        return { exitCode: 0, stdout: '["eda-playground","product-demos"]', stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     });
@@ -451,17 +452,102 @@ describe('extension activation', () => {
       await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
       expect(dispatch).toBeDefined();
 
-      await dispatch!({ type: 'addon', action: 'enable', addon: 'eda-playground' });
-
-      expect(run.mock.calls.some(([, args]) => args?.[0] === 'enable' && args?.[1] === 'eda-playground'))
-        .toBe(false);
-      expect(postedMessages).toContainEqual(expect.objectContaining({
-        type: 'command-error',
-        action: 'enable',
-        addon: 'eda-playground',
-        message: expect.stringContaining('https://github.com/RedHatOfficial/aap-demo/issues/443'),
-      }));
+      for (const [addon, issueNumber] of [
+        ['eda-playground', '443'],
+        ['product-demos', '442'],
+      ]) {
+        await dispatch!({ type: 'addon', action: 'enable', addon });
+        expect(run.mock.calls.some(([, args]) => args?.[0] === 'enable' && args?.[1] === addon))
+          .toBe(false);
+        expect(postedMessages).toContainEqual(expect.objectContaining({
+          type: 'command-error',
+          action: 'enable',
+          addon,
+          message: expect.stringContaining(`https://github.com/RedHatOfficial/aap-demo/issues/${issueNumber}`),
+        }));
+      }
     } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it('deploys disabled add-ons in sequence on macOS/Linux and rejects batch deploy on Windows', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-deploy-all-addons-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
+    const enabled: string[] = [];
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+      if (command !== executable) throw new Error('Configured CLI is unavailable');
+      if (args[0] === 'status') return { exitCode: 0, stdout: 'Cluster: stopped', stderr: '' };
+      if (args[0] === 'enable' && args[1] === '--output') {
+        return { exitCode: 0, stdout: '["fleet","portal"]', stderr: '' };
+      }
+      if (args.join(' ') === '--output json config get addons.enabled') {
+        return { exitCode: 0, stdout: '[]', stderr: '' };
+      }
+      if (args[0] === 'enable' && args[1]) enabled.push(args[1]);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const postedMessages: Array<{
+      type?: string;
+      supportsDeployAllAddons?: boolean;
+      succeeded?: string[];
+      failed?: string[];
+      message?: string;
+    }> = [];
+    let dispatch: ((message: unknown) => Promise<void>) | undefined;
+    let disposePanel: () => void = () => undefined;
+    const panel = {
+      webview: {
+        postMessage: vi.fn(async (message: typeof postedMessages[number]) => {
+          postedMessages.push(message);
+          return true;
+        }),
+        onDidReceiveMessage: vi.fn((handler: (message: unknown) => Promise<void>) => {
+          dispatch = handler;
+          return { dispose() {} };
+        }),
+      },
+      onDidDispose: vi.fn((listener: () => void) => {
+        disposePanel = listener;
+        return { dispose() {} };
+      }),
+      reveal: vi.fn(),
+      dispose: vi.fn(),
+    };
+    vi.mocked(window.createWebviewPanel).mockReturnValue(panel as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.status')?.();
+      expect(postedMessages.find(message => message.type === 'status')?.supportsDeployAllAddons)
+        .toBe(process.platform !== 'win32');
+      expect(dispatch).toBeDefined();
+
+      await dispatch!({ type: 'deploy-all-addons', addons: ['fleet', 'portal'] });
+      if (process.platform === 'win32') {
+        expect(enabled).toEqual([]);
+        expect(postedMessages).toContainEqual(expect.objectContaining({
+          type: 'addon-batch-result',
+          message: expect.stringContaining('not available on Windows'),
+        }));
+      } else {
+        expect(enabled).toEqual(['fleet', 'portal']);
+        expect(postedMessages).toContainEqual(expect.objectContaining({
+          type: 'addon-batch-result',
+          succeeded: ['fleet', 'portal'],
+          failed: [],
+        }));
+      }
+      expect(run.mock.calls.map(([, args]) => args?.[1]).filter(value => value === 'fleet' || value === 'portal'))
+        .toEqual(process.platform === 'win32' ? [] : ['fleet', 'portal']);
+    } finally {
+      disposePanel();
       for (const subscription of subscriptions) subscription.dispose?.();
     }
   });

@@ -7,10 +7,11 @@ import {
   isDashboardPythonCliInstallMessage,
   safeExternalUrl,
   unwrapDashboardMessage,
+  type AoLlmProvider,
   type DashboardPythonCliInstallMessage,
 } from '../dashboard-protocol';
 import { acquireDesktopApi, type DesktopApi } from './desktop-api';
-import { getAddonTogglePresentation, renderableAddons } from './addon-ui';
+import { getAddonTogglePresentation, getAddonsToDeploy, renderableAddons } from './addon-ui';
 import { handleCliMissing, renderCliActions, renderPythonCliInstall } from './cli-ui';
 import { CommandOutputVisibility } from './command-output';
 import { copyText } from './clipboard';
@@ -22,6 +23,7 @@ interface DashboardStatusMessage {
   type: 'status';
   status: AapDemoStatus;
   supportsTrustCa: boolean;
+  supportsDeployAllAddons: boolean;
 }
 
 interface DashboardPrerequisitesMessage {
@@ -78,9 +80,11 @@ interface DashboardDeployPrerequisitesMessage {
 }
 
 interface DashboardCommandMessage {
-  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error';
+  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error' | 'addon-batch-result';
   action?: string;
   addon?: string;
+  succeeded?: string[];
+  failed?: string[];
   stream?: string;
   text?: string;
   stdout?: string;
@@ -111,6 +115,9 @@ const toolVersion = document.querySelector<HTMLParagraphElement>('#tool-version'
 const routes = document.querySelector<HTMLDivElement>('#routes');
 const credentials = document.querySelector<HTMLDivElement>('#credentials');
 const addonActions = document.querySelector<HTMLDivElement>('#addon-actions');
+const addonBulkActions = document.querySelector<HTMLDivElement>('#addon-bulk-actions');
+const addonBulkAoProvider = document.querySelector<HTMLSelectElement>('#addon-bulk-ao-provider');
+const deployAllAddonsButton = document.querySelector<HTMLButtonElement>('#deploy-all-addons');
 const prerequisiteList = document.querySelector<HTMLDivElement>('#prerequisite-list');
 const installCli = document.querySelector<HTMLButtonElement>('#install-cli');
 const updateCli = document.querySelector<HTMLButtonElement>('#update-cli');
@@ -140,6 +147,9 @@ const deployPrerequisitesDialog = document.querySelector<HTMLDivElement>('#deplo
 const deployPrerequisitesMessage = document.querySelector<HTMLParagraphElement>('#deploy-prerequisites-message');
 const deployPrerequisitesClose = document.querySelector<HTMLButtonElement>('#deploy-prerequisites-close');
 let idleState = true;
+let supportsDeployAllAddons = false;
+let deployAllAddonsInProgress = false;
+let latestAddonStatus: AapDemoStatus | undefined;
 let copyRequestSequence = 0;
 let pythonCliInstall: DashboardPythonCliInstallMessage | undefined;
 let pythonCliCheckInProgress = false;
@@ -219,7 +229,7 @@ function appendOutput(text: string): void {
 function isCommandRequest(message: unknown): boolean {
   if (typeof message !== 'object' || message === null) return false;
   const candidate = message as { type?: unknown; action?: unknown };
-  return candidate.type === 'addon'
+  return candidate.type === 'addon' || candidate.type === 'deploy-all-addons'
     || (candidate.type === 'run' && candidate.action !== 'status');
 }
 
@@ -455,6 +465,18 @@ function renderCredentials(status: AapDemoStatus): void {
 }
 
 function renderAddons(status: AapDemoStatus): void {
+  latestAddonStatus = status;
+  const addonsToDeploy = getAddonsToDeploy(status.addons);
+  const includesAo = addonsToDeploy.includes('ao');
+  if (addonBulkActions) addonBulkActions.hidden = !supportsDeployAllAddons || addonsToDeploy.length === 0;
+  if (addonBulkAoProvider) addonBulkAoProvider.hidden = !includesAo;
+  if (deployAllAddonsButton) {
+    deployAllAddonsButton.disabled = deployAllAddonsInProgress
+      || (includesAo && !addonBulkAoProvider?.value);
+    deployAllAddonsButton.textContent = deployAllAddonsInProgress
+      ? 'Deploying add-ons...'
+      : 'Deploy all add-ons';
+  }
   clear(addonActions);
   if (!addonActions || status.addons.length === 0) {
     addonActions?.append(emptyMessage('No add-on actions available.'));
@@ -473,6 +495,7 @@ function renderAddons(status: AapDemoStatus): void {
         const button = document.createElement('button');
         button.className = 'small primary';
         button.textContent = choice.label;
+        button.disabled = deployAllAddonsInProgress;
         button.addEventListener('click', () => {
           control.querySelectorAll('button').forEach(item => { item.disabled = true; });
           button.textContent = `Enabling ${choice.label}...`;
@@ -497,6 +520,7 @@ function renderAddons(status: AapDemoStatus): void {
       const button = document.createElement('button');
       button.className = presentation.className;
       button.textContent = presentation.label;
+      button.disabled = deployAllAddonsInProgress;
       button.setAttribute('aria-label', presentation.ariaLabel);
       button.addEventListener('click', () => {
         button.disabled = true;
@@ -510,7 +534,12 @@ function renderAddons(status: AapDemoStatus): void {
   if (!addonActions.childElementCount) addonActions.append(emptyMessage('No add-on actions available.'));
 }
 
-function renderStatus(status: AapDemoStatus, supportsTrustCa: boolean): void {
+function renderStatus(
+  status: AapDemoStatus,
+  supportsTrustCa: boolean,
+  canDeployAllAddons: boolean,
+): void {
+  supportsDeployAllAddons = canDeployAllAddons;
   const state = formatState(status.cluster.state);
   if (statusState) statusState.textContent = state;
   if (statusDot) statusDot.className = `status-dot ${status.cluster.state}`;
@@ -687,6 +716,31 @@ checkRuntime?.addEventListener('click', () => {
   postToHost({ type: 'check-runtime' });
 });
 
+addonBulkAoProvider?.addEventListener('change', () => {
+  if (latestAddonStatus) renderAddons(latestAddonStatus);
+});
+
+deployAllAddonsButton?.addEventListener('click', () => {
+  if (!latestAddonStatus || !supportsDeployAllAddons || deployAllAddonsInProgress) return;
+  const addons = getAddonsToDeploy(latestAddonStatus.addons);
+  const includesAo = addons.includes('ao');
+  const provider = addonBulkAoProvider?.value as AoLlmProvider | undefined;
+  if (includesAo && !provider) {
+    addonBulkAoProvider?.focus();
+    return;
+  }
+  if (!addons.length) return;
+
+  deployAllAddonsInProgress = true;
+  renderAddons(latestAddonStatus);
+  if (statusSummary) statusSummary.textContent = `Deploying ${addons.length} add-ons...`;
+  postToHost({
+    type: 'deploy-all-addons',
+    addons,
+    ...(includesAo && provider ? { aoLlmProvider: provider } : {}),
+  });
+});
+
 window.addEventListener('message', event => {
   const unwrappedMessage = unwrapDashboardMessage(event.data);
   if (isDashboardCopyResultMessage(unwrappedMessage)) {
@@ -736,7 +790,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'status') {
-    renderStatus(message.status, message.supportsTrustCa);
+    renderStatus(message.status, message.supportsTrustCa, message.supportsDeployAllAddons);
     return;
   }
   if (message.type === 'extension-setup-availability') {
@@ -815,6 +869,21 @@ window.addEventListener('message', event => {
   }
   if (message.type === 'command-output') {
     appendOutput(message.text ?? '');
+    return;
+  }
+  if (message.type === 'addon-batch-result') {
+    deployAllAddonsInProgress = false;
+    if (latestAddonStatus) renderAddons(latestAddonStatus);
+    const succeeded = message.succeeded ?? [];
+    const failed = message.failed ?? [];
+    writeOutput(message.message ?? 'Add-on deployment finished.');
+    if (statusSummary) {
+      statusSummary.textContent = failed.length
+        ? `Deployed ${succeeded.length} add-ons; ${failed.length} failed or were skipped.`
+        : `Deployed ${succeeded.length} add-ons.`;
+    }
+    if (failed.length && statusDot) statusDot.className = 'status-dot error';
+    outputVisibility.finishCommand();
     return;
   }
   if (message.type === 'command-result' || message.type === 'addon-result') {

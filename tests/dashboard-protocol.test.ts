@@ -23,6 +23,30 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'run', action: 'trust-ca' })).toBe(true);
   });
 
+  it('accepts a batch enable request with an AO provider when AO is included', () => {
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet', 'ao'],
+      aoLlmProvider: 'ollama',
+    })).toBe(true);
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet'],
+    })).toBe(true);
+  });
+
+  it('rejects empty, duplicate, or incomplete batch add-on requests', () => {
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: [] })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['fleet', 'fleet'] })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['ao'] })).toBe(false);
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet'],
+      aoLlmProvider: 'external',
+    })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['fleet', 1] })).toBe(false);
+  });
+
   it('accepts an install CLI request from the dashboard', () => {
     expect(isDashboardMessage({ type: 'install-cli' })).toBe(true);
     expect(isDashboardMessage({ type: 'check-python-cli' })).toBe(true);

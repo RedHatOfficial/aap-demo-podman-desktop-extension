@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { findKeycloakConsoleUrl } from '../src/dashboard-protocol';
-import { getAddonTogglePresentation, renderableAddons, sortAddons } from '../src/webview/addon-ui';
+import {
+  getAddonTogglePresentation,
+  getAddonsToDeploy,
+  renderableAddons,
+  sortAddons,
+} from '../src/webview/addon-ui';
 
 const dashboardHtml = readFileSync(resolve(__dirname, '../src/webview/index.html'), 'utf8');
 const dashboardSource = readFileSync(resolve(__dirname, '../src/webview/dashboard.ts'), 'utf8');
@@ -82,6 +87,16 @@ describe('getAddonTogglePresentation', () => {
     expect(addons.map(addon => addon.name)).toEqual(['portal', 'ao', 'fleet']);
   });
 
+  it('selects only visible disabled add-ons for batch deployment', () => {
+    expect(getAddonsToDeploy([
+      { name: 'portal', state: 'enabled' },
+      { name: 'ao', state: 'disabled' },
+      { name: 'fleet', state: 'disabled' },
+      { name: 'local-cache', state: 'disabled' },
+      { name: 'mystery', state: 'unknown' },
+    ])).toEqual(['ao', 'fleet']);
+  });
+
   it('hides internal add-ons but keeps Fleet available in the dashboard', () => {
     const addons = [
       { name: 'portal' },
@@ -109,6 +124,15 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardHtml).not.toContain('MCP server');
     expect(dashboardHtml).not.toContain('portal operator (amd64 only)</strong>');
     expect(dashboardHtml).not.toContain('Add-on actions');
+  });
+
+  it('provides a platform-gated Deploy all control and AO provider choice', () => {
+    expect(dashboardHtml).toContain('id="addon-bulk-actions" hidden');
+    expect(dashboardHtml).toContain('id="deploy-all-addons"');
+    expect(dashboardHtml).toContain('id="addon-bulk-ao-provider"');
+    expect(dashboardSource).toContain('supportsDeployAllAddons');
+    expect(extensionSource).toContain("supportsDeployAllAddons: process.platform !== 'win32'");
+    expect(extensionSource).toContain("if (process.platform === 'win32')");
   });
 
   it('keeps prerequisites inside the Status card', () => {

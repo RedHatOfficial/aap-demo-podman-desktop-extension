@@ -31,6 +31,7 @@ export type DashboardRequestMessage =
   | { type: 'request-pull-secret' }
   | { type: 'run'; action: AapDemoAction; idleState?: boolean }
   | { type: 'addon'; action: AddonAction; addon: string; llmProvider?: AoLlmProvider }
+  | { type: 'deploy-all-addons'; addons: string[]; aoLlmProvider?: AoLlmProvider }
   | { type: 'open-url'; url: string };
 
 const pythonCliInstallMessageTypes = [
@@ -159,6 +160,26 @@ export function isDashboardRequestMessage(message: unknown): message is Dashboar
   }
   if (candidate.type === 'open-url') {
     return safeExternalUrl(candidate.url) !== undefined;
+  }
+  if (candidate.type === 'deploy-all-addons') {
+    const batchMessage = candidate as {
+      addons?: unknown;
+      aoLlmProvider?: unknown;
+    };
+    if (
+      !Array.isArray(batchMessage.addons)
+      || batchMessage.addons.length === 0
+      || !batchMessage.addons.every((addon): addon is string => (
+        typeof addon === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(addon)
+      ))
+      || new Set(batchMessage.addons).size !== batchMessage.addons.length
+    ) {
+      return false;
+    }
+    const includesAo = batchMessage.addons.includes('ao');
+    return includesAo
+      ? ['external', 'ollama', 'none'].includes(String(batchMessage.aoLlmProvider))
+      : batchMessage.aoLlmProvider === undefined;
   }
   if (candidate.type !== 'addon') return false;
   const addonMessage = candidate as {
