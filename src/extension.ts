@@ -581,6 +581,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         if (panel) {
           try {
             const availableAddons = parseAvailableAddonsOutput((await service.listAvailableAddons()).stdout);
+          // Keep Portal individually deployable even when the CLI omits it from its catalog output.
+          if (!availableAddons.includes('portal')) availableAddons.push('portal');
             if (availableAddons.length) {
               status.addons = mergeAvailableAddons(availableAddons, status.addons);
               if (availableAddons.some(addon => addon === 'fleet' || addon === 'keycloak')) {
