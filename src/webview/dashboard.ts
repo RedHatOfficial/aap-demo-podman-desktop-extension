@@ -373,47 +373,70 @@ function renderRoutes(status: AapDemoStatus): void {
   }
 }
 
+function renderCredentialRow(credential: AapDemoStatus['credentials'][number]): HTMLDivElement {
+  const row = document.createElement('div');
+  row.className = 'list-row';
+  const label = document.createElement('span');
+  label.textContent = `${credential.namespace} / ${credential.username}`;
+  const password = document.createElement('input');
+  password.type = 'password';
+  password.value = credential.password;
+  password.readOnly = true;
+  password.className = 'credential-password';
+  password.setAttribute('aria-label', `${credential.namespace} password`);
+  const reveal = document.createElement('button');
+  reveal.className = 'small';
+  reveal.type = 'button';
+  reveal.textContent = 'Show';
+  reveal.addEventListener('click', () => {
+    const visible = password.type === 'text';
+    password.type = visible ? 'password' : 'text';
+    reveal.textContent = visible ? 'Show' : 'Hide';
+  });
+  const copy = document.createElement('button');
+  copy.className = 'small';
+  copy.type = 'button';
+  copy.textContent = 'Copy';
+  copy.setAttribute('aria-label', `Copy ${credential.namespace} password`);
+  copy.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void copyValue(copy, credential.password);
+  });
+  const value = document.createElement('span');
+  value.className = 'credential-value';
+  value.append(password, reveal, copy);
+  row.append(label, value);
+  return row;
+}
+
 function renderCredentials(status: AapDemoStatus): void {
+  const keycloakGroupWasOpen = credentials?.querySelector<HTMLDetailsElement>('.credential-group')?.open ?? false;
   clear(credentials);
   if (!credentials || status.credentials.length === 0) {
     credentials?.append(emptyMessage('No credentials available.'));
     return;
   }
-  for (const credential of status.credentials) {
-    const row = document.createElement('div');
-    row.className = 'list-row';
-    const label = document.createElement('span');
-    label.textContent = `${credential.namespace} / ${credential.username}`;
-    const password = document.createElement('input');
-    password.type = 'password';
-    password.value = credential.password;
-    password.readOnly = true;
-    password.className = 'credential-password';
-    password.setAttribute('aria-label', `${credential.namespace} password`);
-    const reveal = document.createElement('button');
-    reveal.className = 'small';
-    reveal.type = 'button';
-    reveal.textContent = 'Show';
-    reveal.addEventListener('click', () => {
-      const visible = password.type === 'text';
-      password.type = visible ? 'password' : 'text';
-      reveal.textContent = visible ? 'Show' : 'Hide';
-    });
-    const copy = document.createElement('button');
-    copy.className = 'small';
-    copy.type = 'button';
-    copy.textContent = 'Copy';
-    copy.setAttribute('aria-label', `Copy ${credential.namespace} password`);
-    copy.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      void copyValue(copy, credential.password);
-    });
-    const value = document.createElement('span');
-    value.className = 'credential-value';
-    value.append(password, reveal, copy);
-    row.append(label, value);
-    credentials.append(row);
+
+  const keycloakCredentials = status.credentials.filter(credential => credential.namespace === 'Keycloak (aap-lab)');
+  const otherCredentials = status.credentials.filter(credential => credential.namespace !== 'Keycloak (aap-lab)');
+  for (const credential of otherCredentials) {
+    credentials.append(renderCredentialRow(credential));
+  }
+
+  if (keycloakCredentials.length) {
+    const keycloakGroup = document.createElement('details');
+    keycloakGroup.className = 'credential-group';
+    keycloakGroup.open = keycloakGroupWasOpen;
+    const summary = document.createElement('summary');
+    summary.textContent = `Keycloak (aap-lab) — ${keycloakCredentials.length} logins`;
+    const keycloakRows = document.createElement('div');
+    keycloakRows.className = 'credential-group-rows';
+    for (const credential of keycloakCredentials) {
+      keycloakRows.append(renderCredentialRow(credential));
+    }
+    keycloakGroup.append(summary, keycloakRows);
+    credentials.append(keycloakGroup);
   }
 }
 

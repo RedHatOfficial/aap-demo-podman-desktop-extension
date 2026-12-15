@@ -391,6 +391,16 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardHtml).toContain('padding-right: 8px');
   });
 
+  it('groups Keycloak logins under a collapsed disclosure', () => {
+    expect(dashboardSource).toContain("status.credentials.filter(credential => credential.namespace === 'Keycloak (aap-lab)')");
+    expect(dashboardSource).toContain("document.createElement('details')");
+    expect(dashboardSource).toContain("credentials?.querySelector<HTMLDetailsElement>('.credential-group')?.open ?? false");
+    expect(dashboardSource).toContain('keycloakGroup.open = keycloakGroupWasOpen');
+    expect(dashboardSource).toContain('Keycloak (aap-lab) — ${keycloakCredentials.length} logins');
+    expect(dashboardSource).toContain('keycloakGroup.append(summary, keycloakRows)');
+    expect(dashboardHtml).toContain('.credential-group summary { cursor: pointer;');
+  });
+
   it('copies credentials with a browser clipboard fallback', () => {
     expect(dashboardSource).toContain("import { copyText } from './clipboard'");
     expect(dashboardSource).toContain('let copied = await copyText(value)');
