@@ -215,6 +215,16 @@ export class AapDemoService {
     );
   }
 
+  async listEnabledAddons(options?: CommandRunnerOptions): Promise<CommandResult> {
+    const optionsWithSettings = this.withSettings(options);
+    const command = this.resolveCliCommand(optionsWithSettings.env);
+    return this.executor.run(
+      command.command,
+      [...command.argsPrefix, '--output', 'json', 'config', 'get', 'addons.enabled'],
+      optionsWithSettings,
+    );
+  }
+
   private resolveCliCommand(env?: NodeJS.ProcessEnv): ReturnType<typeof resolveHostCommand> {
     const cliPath = this.cliPathResolver();
     const environment = this.settings.environment ?? process.env;

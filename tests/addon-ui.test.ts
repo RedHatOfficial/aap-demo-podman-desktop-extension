@@ -58,7 +58,7 @@ describe('getAddonTogglePresentation', () => {
     expect(addons.map(addon => addon.name)).toEqual(['portal', 'ao', 'fleet']);
   });
 
-  it('does not render add-ons hidden from the Podman Desktop dashboard', () => {
+  it('hides internal add-ons but keeps Fleet available in the dashboard', () => {
     const addons = [
       { name: 'portal' },
       { name: 'product-demo-satellite' },
@@ -67,7 +67,7 @@ describe('getAddonTogglePresentation', () => {
       { name: 'mcp-server' },
     ];
 
-    expect(renderableAddons(addons).map(addon => addon.name)).toEqual(['mcp-server', 'portal']);
+    expect(renderableAddons(addons).map(addon => addon.name)).toEqual(['fleet', 'mcp-server', 'portal']);
     expect(addons.map(addon => addon.name)).toEqual([
       'portal',
       'product-demo-satellite',

@@ -12,7 +12,7 @@ export function sortAddons<T extends { name: string }>(addons: T[]): T[] {
   return [...addons].sort((left, right) => left.name.localeCompare(right.name));
 }
 
-const HIDDEN_ADDONS = new Set(['fleet', 'local-cache', 'product-demo-satellite']);
+const HIDDEN_ADDONS = new Set(['local-cache', 'product-demo-satellite']);
 
 export function renderableAddons<T extends { name: string }>(addons: T[]): T[] {
   return sortAddons(addons).filter(addon => !HIDDEN_ADDONS.has(addon.name));

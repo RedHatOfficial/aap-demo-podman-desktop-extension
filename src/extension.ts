@@ -12,6 +12,7 @@ import {
 } from './aap-demo-service';
 import { formatAapDemoActionError, formatCommandError } from './command-error';
 import { readAoOpenAiKey } from './ao-key';
+import { readKeycloakLogins } from './keycloak-logins';
 import { CommandRunner, type CommandRunnerOptions } from './command-runner';
 import { detectCliVersion } from './cli-version';
 import {
@@ -46,6 +47,7 @@ import { isValidPullSecret } from './pull-secret';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
 import {
   mergeAvailableAddons,
+  parseAddonNamesOutput,
   parseAvailableAddonsOutput,
   parseStatusOutput,
 } from './status-parser';
@@ -578,7 +580,34 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         if (panel) {
           try {
             const availableAddons = parseAvailableAddonsOutput((await service.listAvailableAddons()).stdout);
-            if (availableAddons.length) status.addons = mergeAvailableAddons(availableAddons, status.addons);
+            if (availableAddons.length) {
+              status.addons = mergeAvailableAddons(availableAddons, status.addons);
+              if (availableAddons.some(addon => addon === 'fleet' || addon === 'keycloak')) {
+                try {
+                  const enabledResult = await service.listEnabledAddons();
+                  if (enabledResult.exitCode === 0) {
+                    const enabledNames = parseAddonNamesOutput(enabledResult.stdout);
+                    if (enabledNames) {
+                      const enabledAddons = new Set(enabledNames);
+                      status.addons = status.addons.map(addon => (
+                        addon.name === 'fleet' || addon.name === 'keycloak'
+                          ? { ...addon, state: enabledAddons.has(addon.name) ? 'enabled' : 'disabled' }
+                          : addon
+                      ));
+                      if (enabledAddons.has('keycloak')) {
+                        status.credentials.push(...await readKeycloakLogins(
+                          runner,
+                          settings.pathValue,
+                          process.env,
+                        ));
+                      }
+                    }
+                  }
+                } catch (error) {
+                  console.warn(`[aap-demo] Could not read configured add-ons: ${formatCommandError(error)}`);
+                }
+              }
+            }
           } catch (error) {
             console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
           }

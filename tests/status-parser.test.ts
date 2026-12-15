@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   mergeAvailableAddons,
+  parseAddonNamesOutput,
   parseAvailableAddonsOutput,
   parseStatusOutput,
 } from '../src/status-parser';
@@ -136,6 +137,12 @@ Fleet:
 });
 
 describe('available add-on output', () => {
+  it('distinguishes a valid empty add-on list from malformed output', () => {
+    expect(parseAddonNamesOutput('[]')).toEqual([]);
+    expect(parseAddonNamesOutput('not json')).toBeUndefined();
+    expect(parseAddonNamesOutput('{}')).toBeUndefined();
+  });
+
   it('parses the JSON list produced by aap-demo enable without an add-on name', () => {
     expect(parseAvailableAddonsOutput('["ao","keycloak","monitoring"]')).toEqual([
       'ao', 'keycloak', 'monitoring',

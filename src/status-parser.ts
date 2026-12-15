@@ -27,19 +27,23 @@ export interface AapDemoStatus {
   }>;
 }
 
-export function parseAvailableAddonsOutput(output: string): string[] {
+export function parseAddonNamesOutput(output: string): string[] | undefined {
   let value: unknown;
   try {
     value = JSON.parse(output);
   } catch {
-    return [];
+    return undefined;
   }
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return undefined;
 
   const names = value.filter((name): name is string => (
     typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(name)
   ));
   return [...new Set(names)];
+}
+
+export function parseAvailableAddonsOutput(output: string): string[] {
+  return parseAddonNamesOutput(output) ?? [];
 }
 
 export function mergeAvailableAddons(

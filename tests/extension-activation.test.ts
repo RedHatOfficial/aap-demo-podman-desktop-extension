@@ -26,6 +26,10 @@ vi.mock('../src/subscription-attach', () => subscriptionAttach);
 
 const temporaryRoots: string[] = [];
 const originalSubscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE;
+const pythonPipxUpgradeArgs = [
+  '-3.13', '-m', 'pipx', 'upgrade', '--index-url', 'https://pypi.org/simple',
+  '--pip-args', '--only-binary=:all:', 'aap-demo',
+].join(' ');
 
 function createCliExecutable(root: string): { executable: string; logFile: string } {
   const logFile = path.join(root, 'cli-calls.log');
@@ -97,7 +101,7 @@ describe('extension activation', () => {
 
       const packageUpgrade = process.platform === 'win32'
         ? run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase() === 'py'
-          && args?.join(' ') === '-3.13 -m pipx upgrade aap-demo')
+          && args?.join(' ') === pythonPipxUpgradeArgs)
         : run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase() === 'pipx'
           && args?.[0] === 'upgrade' && args?.[1] === 'aap-demo');
       expect(packageUpgrade).toBe(true);
@@ -135,7 +139,7 @@ describe('extension activation', () => {
       await mockPodmanDesktopState.commandHandlers.get('aap-demo.updateCli')?.();
 
       expect(run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase() === 'py'
-        && args?.join(' ') === '-3.13 -m pipx upgrade aap-demo')).toBe(true);
+        && args?.join(' ') === pythonPipxUpgradeArgs)).toBe(true);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }
@@ -311,22 +315,43 @@ describe('extension activation', () => {
   it('lists available add-ons from the no-argument enable command and merges their status', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-addon-list-'));
     temporaryRoots.push(root);
+    vi.stubEnv('AAP_DEMO_DIR', root);
     const { executable } = createCliExecutable(root);
+    const keycloakState = path.join(root, 'addons', 'keycloak');
+    mkdirSync(keycloakState, { recursive: true });
+    writeFileSync(path.join(keycloakState, 'admin-password'), 'console-password');
+    writeFileSync(path.join(keycloakState, 'aap-oidc-admin-password'), 'admin-login-password');
+    writeFileSync(path.join(keycloakState, 'aap-oidc-operator-password'), 'operator-login-password');
+    writeFileSync(path.join(keycloakState, 'aap-oidc-auditor-password'), 'auditor-login-password');
+    writeFileSync(path.join(keycloakState, 'aap-oidc-developer-password'), 'developer-login-password');
+    writeFileSync(path.join(keycloakState, 'aap-client-secret'), 'must-not-be-shown');
     mkdirSync(path.join(root, 'media'));
     writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
     mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
-    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
       if (command !== executable) throw new Error('Python launcher is unavailable');
-      if (args[0] === 'enable') return { exitCode: 0, stdout: '["ao","keycloak","monitoring"]', stderr: '' };
+      if (args[0] === 'enable') {
+        return { exitCode: 0, stdout: '["ao","fleet","keycloak","monitoring"]', stderr: '' };
+      }
+      if (args.join(' ') === '--output json config get addons.enabled') {
+        return { exitCode: 0, stdout: '["fleet","keycloak"]', stderr: '' };
+      }
       if (args[0] === 'status') {
-        return { exitCode: 0, stdout: 'Cluster: stopped\nAddons:\n-------\n  ao enabled\n  monitoring disabled', stderr: '' };
+        return {
+          exitCode: 0,
+          stdout: 'Cluster: stopped\nAddons:\n-------\n  ao enabled\n  monitoring disabled',
+          stderr: '',
+        };
       }
       if (args[0] === '--version') return { exitCode: 0, stdout: 'aap-demo 1.0.0', stderr: '' };
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const postedMessages: Array<{
       type?: string;
-      status?: { addons: Array<{ name: string; state: string }> };
+      status?: {
+        addons: Array<{ name: string; state: string }>;
+        credentials?: Array<{ namespace: string; username: string; password: string }>;
+      };
     }> = [];
     const panel = {
       webview: {
@@ -350,9 +375,36 @@ describe('extension activation', () => {
 
       expect(postedMessages.find(message => message.type === 'status')?.status?.addons).toEqual([
         { name: 'ao', state: 'enabled' },
-        { name: 'keycloak', state: 'disabled' },
+        { name: 'fleet', state: 'enabled' },
+        { name: 'keycloak', state: 'enabled' },
         { name: 'monitoring', state: 'disabled' },
       ]);
+      expect(postedMessages.find(message => message.type === 'status')?.status?.credentials).toEqual([
+        { namespace: 'Keycloak (aap-lab)', username: 'admin', password: 'console-password' },
+        {
+          namespace: 'Keycloak (aap-lab)',
+          username: 'aap-oidc-admin',
+          password: 'admin-login-password',
+        },
+        {
+          namespace: 'Keycloak (aap-lab)',
+          username: 'aap-oidc-operator',
+          password: 'operator-login-password',
+        },
+        {
+          namespace: 'Keycloak (aap-lab)',
+          username: 'aap-oidc-auditor',
+          password: 'auditor-login-password',
+        },
+        {
+          namespace: 'Keycloak (aap-lab)',
+          username: 'aap-oidc-developer',
+          password: 'developer-login-password',
+        },
+      ]);
+      expect(run.mock.calls.some(([, args]) => (
+        args?.join(' ') === '--output json config get addons.enabled'
+      ))).toBe(true);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }

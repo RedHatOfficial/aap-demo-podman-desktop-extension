@@ -339,6 +339,18 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
+  it('lists enabled add-ons from Python CLI configuration as JSON', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor);
+
+    await service.listEnabledAddons();
+
+    expect(executor.calls[0]).toMatchObject({
+      command: 'aap-demo',
+      args: ['--output', 'json', 'config', 'get', 'addons.enabled'],
+    });
+  });
+
   it('passes configured pull secret, CPU, and memory settings to the CLI', async () => {
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor, 'aap-demo', {
