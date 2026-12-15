@@ -2,6 +2,7 @@ import type { AapDemoStatus } from '../status-parser';
 import type { PrerequisiteStatus } from '../prerequisites';
 import { isValidPullSecret } from '../pull-secret';
 import {
+  findKeycloakConsoleUrl,
   isDashboardCopyResultMessage,
   isDashboardPythonCliInstallMessage,
   safeExternalUrl,
@@ -425,6 +426,8 @@ function renderCredentials(status: AapDemoStatus): void {
   }
 
   if (keycloakCredentials.length) {
+    const groupLayout = document.createElement('div');
+    groupLayout.className = 'credential-group-layout';
     const keycloakGroup = document.createElement('details');
     keycloakGroup.className = 'credential-group';
     keycloakGroup.open = keycloakGroupWasOpen;
@@ -436,7 +439,18 @@ function renderCredentials(status: AapDemoStatus): void {
       keycloakRows.append(renderCredentialRow(credential));
     }
     keycloakGroup.append(summary, keycloakRows);
-    credentials.append(keycloakGroup);
+    groupLayout.append(keycloakGroup);
+
+    const keycloakUrl = findKeycloakConsoleUrl(status.routes);
+    if (keycloakUrl) {
+      const keycloakLink = document.createElement('a');
+      keycloakLink.className = 'credential-group-link';
+      keycloakLink.textContent = 'Open Keycloak';
+      addExternalLink(keycloakLink, keycloakUrl);
+      groupLayout.append(keycloakLink);
+    }
+
+    credentials.append(groupLayout);
   }
 }
 

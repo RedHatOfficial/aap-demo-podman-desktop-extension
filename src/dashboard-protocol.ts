@@ -67,6 +67,16 @@ export function safeExternalUrl(url: unknown): string | undefined {
   }
 }
 
+export function findKeycloakConsoleUrl(routes: readonly string[]): string | undefined {
+  for (const route of routes) {
+    const safeUrl = safeExternalUrl(route);
+    if (safeUrl && /(?:^|[.-])keycloak(?:[.-]|$)/i.test(new URL(safeUrl).hostname)) {
+      return safeUrl;
+    }
+  }
+  return undefined;
+}
+
 export function isDashboardCopyResultMessage(message: unknown): message is DashboardCopyResultMessage {
   if (typeof message !== 'object' || message === null) return false;
   const candidate = message as Record<string, unknown>;

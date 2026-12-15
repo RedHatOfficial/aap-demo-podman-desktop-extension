@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { findKeycloakConsoleUrl } from '../src/dashboard-protocol';
 import { getAddonTogglePresentation, renderableAddons, sortAddons } from '../src/webview/addon-ui';
 
 const dashboardHtml = readFileSync(resolve(__dirname, '../src/webview/index.html'), 'utf8');
@@ -9,6 +10,29 @@ const extensionSource = readFileSync(resolve(__dirname, '../src/extension.ts'), 
 const packageJson = readFileSync(resolve(__dirname, '../package.json'), 'utf8');
 const containerfile = readFileSync(resolve(__dirname, '../Containerfile'), 'utf8');
 const readme = readFileSync(resolve(__dirname, '../README.md'), 'utf8');
+
+describe('findKeycloakConsoleUrl', () => {
+  it('selects a safe route whose hostname identifies Keycloak', () => {
+    expect(findKeycloakConsoleUrl([
+      'https://controller-aap-lab.apps-crc.testing',
+      'https://keycloak-aap-lab.apps-crc.testing',
+    ])).toBe('https://keycloak-aap-lab.apps-crc.testing/');
+  });
+
+  it('does not mistake a Keycloak path or unrelated hostname for the console', () => {
+    expect(findKeycloakConsoleUrl([
+      'https://aap-lab.apps-crc.testing/keycloak',
+      'https://notkeycloak-aap-lab.apps-crc.testing',
+    ])).toBeUndefined();
+  });
+
+  it('ignores unsafe URLs', () => {
+    expect(findKeycloakConsoleUrl([
+      'javascript:alert(1)',
+      'file:///keycloak',
+    ])).toBeUndefined();
+  });
+});
 
 describe('getAddonTogglePresentation', () => {
   it('uses a green enabled toggle that disables the add-on when clicked', () => {
@@ -399,6 +423,13 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardSource).toContain('Keycloak (aap-lab) — ${keycloakCredentials.length} logins');
     expect(dashboardSource).toContain('keycloakGroup.append(summary, keycloakRows)');
     expect(dashboardHtml).toContain('.credential-group summary { cursor: pointer;');
+  });
+
+  it('shows a Keycloak console link beside the collapsed login group', () => {
+    expect(dashboardSource).toContain('findKeycloakConsoleUrl(status.routes)');
+    expect(dashboardSource).toContain("keycloakLink.textContent = 'Open Keycloak'");
+    expect(dashboardSource).toContain('addExternalLink(keycloakLink, keycloakUrl)');
+    expect(dashboardHtml).toContain('.credential-group-layout {');
   });
 
   it('copies credentials with a browser clipboard fallback', () => {
