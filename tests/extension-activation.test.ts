@@ -331,7 +331,7 @@ describe('extension activation', () => {
     const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
       if (command !== executable) throw new Error('Python launcher is unavailable');
       if (args[0] === 'enable') {
-        return { exitCode: 0, stdout: '["ao","fleet","keycloak","monitoring"]', stderr: '' };
+        return { exitCode: 0, stdout: '["ao","eda-playground","fleet","keycloak","monitoring"]', stderr: '' };
       }
       if (args.join(' ') === '--output json config get addons.enabled') {
         return { exitCode: 0, stdout: '["fleet","keycloak"]', stderr: '' };
@@ -375,6 +375,7 @@ describe('extension activation', () => {
 
       expect(postedMessages.find(message => message.type === 'status')?.status?.addons).toEqual([
         { name: 'ao', state: 'enabled' },
+        ...(process.platform === 'win32' ? [] : [{ name: 'eda-playground', state: 'disabled' }]),
         { name: 'fleet', state: 'enabled' },
         { name: 'keycloak', state: 'enabled' },
         { name: 'monitoring', state: 'disabled' },
@@ -405,6 +406,61 @@ describe('extension activation', () => {
       expect(run.mock.calls.some(([, args]) => (
         args?.join(' ') === '--output json config get addons.enabled'
       ))).toBe(true);
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('blocks the Windows EDA Playground enable request with the upstream port issue', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-windows-eda-playground-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
+      if (command !== executable) throw new Error('Configured CLI is unavailable');
+      if (args[0] === 'status') return { exitCode: 0, stdout: 'Cluster: stopped', stderr: '' };
+      if (args[0] === 'enable' && args[1] === '--output') {
+        return { exitCode: 0, stdout: '["eda-playground"]', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const postedMessages: Array<{ type?: string; action?: string; addon?: string; message?: string }> = [];
+    let dispatch: ((message: unknown) => Promise<void>) | undefined;
+    const panel = {
+      webview: {
+        postMessage: vi.fn(async (message: typeof postedMessages[number]) => {
+          postedMessages.push(message);
+          return true;
+        }),
+        onDidReceiveMessage: vi.fn((handler: (message: unknown) => Promise<void>) => {
+          dispatch = handler;
+          return { dispose() {} };
+        }),
+      },
+      onDidDispose: vi.fn((listener: () => void) => ({ dispose: listener })),
+      reveal: vi.fn(),
+      dispose: vi.fn(),
+    };
+    vi.mocked(window.createWebviewPanel).mockReturnValue(panel as never);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      expect(dispatch).toBeDefined();
+
+      await dispatch!({ type: 'addon', action: 'enable', addon: 'eda-playground' });
+
+      expect(run.mock.calls.some(([, args]) => args?.[0] === 'enable' && args?.[1] === 'eda-playground'))
+        .toBe(false);
+      expect(postedMessages).toContainEqual(expect.objectContaining({
+        type: 'command-error',
+        action: 'enable',
+        addon: 'eda-playground',
+        message: expect.stringContaining('https://github.com/RedHatOfficial/aap-demo/issues/443'),
+      }));
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }

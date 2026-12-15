@@ -23,6 +23,7 @@ import {
   shouldAutomaticallyInstallCli,
 } from './cli-readiness';
 import { applyCrcResourceSettings } from './crc-config';
+import { filterAddonsForPlatform, getAddonUnsupportedMessage } from './addon-platform';
 import { isDashboardRequestMessage, type AoLlmProvider, type DashboardPythonCliInstallMessage } from './dashboard-protocol';
 import { augmentPath, resolveConfiguredExecutable, resolveExecutablePath } from './executable-path';
 import { openExternalUrl } from './external-open';
@@ -612,6 +613,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
           }
         }
+        status.addons = filterAddonsForPlatform(status.addons, process.platform);
         if (status.toolVersion) currentCliVersion = status.toolVersion;
         statusBar.text = formatStatusBarText(status);
         statusBar.tooltip = `Open the AAP Demo dashboard (${status.cluster.state})`;
@@ -972,6 +974,15 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     addon: string,
     llmProvider?: AoLlmProvider,
   ): Promise<void> => {
+    const unsupportedMessage = action === 'enable'
+      ? getAddonUnsupportedMessage(addon, process.platform)
+      : undefined;
+    if (unsupportedMessage) {
+      await postDashboardMessage({ type: 'command-error', action, addon, message: unsupportedMessage });
+      await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${unsupportedMessage}`);
+      return;
+    }
+
     if (!await canInvokeConfiguredCli()) {
       const message = missingCliMessage(configuredCliPath);
       statusBar.text = 'AAP Demo: CLI missing';
