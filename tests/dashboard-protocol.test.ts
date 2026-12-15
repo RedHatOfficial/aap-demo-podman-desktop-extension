@@ -93,6 +93,10 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'request-pull-secret' })).toBe(true);
   });
 
+  it('accepts a dashboard request to add a subscription', () => {
+    expect(isDashboardMessage({ type: 'attach-subscription' })).toBe(true);
+  });
+
   it('accepts the fixed OpenShift Local install handoff request', () => {
     expect(isDashboardMessage({ type: 'open-crc-extension' })).toBe(true);
   });

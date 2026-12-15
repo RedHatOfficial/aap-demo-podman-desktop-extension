@@ -182,4 +182,5 @@ describe('requestControllerJson', () => {
       httpsRequest.mockReset();
     }
   });
+
 });

@@ -13,7 +13,7 @@ import {
 import { formatAapDemoActionError, formatCommandError } from './command-error';
 import { readAoOpenAiKey } from './ao-key';
 import { readKeycloakLogins } from './keycloak-logins';
-import { CommandRunner, type CommandRunnerOptions } from './command-runner';
+import { CommandExecutionError, CommandRunner, type CommandRunnerOptions } from './command-runner';
 import { detectCliVersion } from './cli-version';
 import {
   canInvokeCli,
@@ -28,7 +28,13 @@ import { isDashboardRequestMessage, type AoLlmProvider, type DashboardPythonCliI
 import { augmentPath, resolveConfiguredExecutable, resolveExecutablePath } from './executable-path';
 import { openExternalUrl } from './external-open';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
-import { hasHostFile, readHostFile, saveHostFile } from './host-file';
+import {
+  deleteHostFile,
+  hasHostFile,
+  readHostFile,
+  readHostFileBuffer,
+  saveHostFile,
+} from './host-file';
 import { isLocalExtensionCheckout } from './extension-updater';
 import { ExtensionSourceService, MissingRuntimeError } from './extension-source-service';
 import { resolveExtensionInstallLocation } from './extension-source';
@@ -43,7 +49,7 @@ import {
 } from './python-cli-installer';
 import { pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
-import { checkPrerequisites, pullSecretCandidates } from './prerequisites';
+import { checkPrerequisites, pullSecretCandidates, type PrerequisiteStatus } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
 import {
@@ -53,14 +59,18 @@ import {
   parseStatusOutput,
 } from './status-parser';
 import { formatStatusBarText } from './status-bar';
-import { missingSubscriptionWarningMessage } from './subscription-warning';
+import {
+  containsMissingSubscriptionWarning,
+  missingSubscriptionWarningMessage,
+} from './subscription-warning';
 import {
   formatSubscriptionCredentials,
-  hasUsableSubscriptionCredentials,
   parseSubscriptionCredentials,
 } from './subscription-credentials';
 import {
   attachRedHatSubscription,
+  attachRedHatSubscriptionManifest,
+  formatSubscriptionAttachmentError,
   getControllerSubscriptionStatus,
 } from './subscription-attach';
 import { cleanTerminalOutput } from './terminal-output';
@@ -113,6 +123,13 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   const localExtensionCheckout = isLocalExtensionCheckout(extensionPath);
   const configuration = extensionApi.configuration.getConfiguration('aap-demo');
   const configuredCliPath = configuration.get('cliPath', 'aap-demo').trim() || 'aap-demo';
+  const configuredSubscriptionManifestPath = process.env.REDHAT_SUBSCRIPTION_MANIFEST_FILE?.trim()
+    || configuration.get('subscriptionManifestPath', '').trim();
+  const subscriptionManifestPath = configuredSubscriptionManifestPath === '~'
+    ? os.homedir()
+    : configuredSubscriptionManifestPath.startsWith('~/') || configuredSubscriptionManifestPath.startsWith('~\\')
+      ? path.join(os.homedir(), configuredSubscriptionManifestPath.slice(2))
+      : configuredSubscriptionManifestPath;
   const extensionInstallLocationSetting = configuration.get(
     'extensionInstallLocation',
     '~/.aap-demo-podman-desktop-extension',
@@ -155,11 +172,84 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     '.aap-demo',
     'pull-secret.txt',
   );
-  const subscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE?.trim() || path.join(
+  const configuredSubscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE?.trim();
+  const subscriptionCredentialsFile = configuredSubscriptionCredentialsFile || path.join(
     os.homedir(),
     '.aap-demo',
     'redhat-subscription-credentials',
   );
+  const subscriptionCredentialsSecretKey = 'redhat-subscription-credentials';
+  let currentSubscriptionStatus: PrerequisiteStatus['subscription'];
+  const loadSavedSubscriptionCredentials = async () => {
+    let savedSecret: string | undefined;
+    try {
+      savedSecret = await extensionContext.secrets.get(subscriptionCredentialsSecretKey);
+    } catch {
+      // Fall back to the protected credential file if the secure store is unavailable.
+    }
+    const secretCredentials = savedSecret ? parseSubscriptionCredentials(savedSecret) : undefined;
+    if (secretCredentials) {
+      if (!configuredSubscriptionCredentialsFile) {
+        try {
+          await deleteHostFile(runner, subscriptionCredentialsFile, settings.pathValue, process.env);
+        } catch (error) {
+          console.warn(`[aap-demo] Could not remove migrated subscription credentials file: ${formatCommandError(error)}`);
+        }
+      }
+      return secretCredentials;
+    }
+
+    const legacyCredentialsFile = await readHostFile(
+      runner,
+      subscriptionCredentialsFile,
+      settings.pathValue,
+      process.env,
+    );
+    const legacyCredentials = legacyCredentialsFile
+      ? parseSubscriptionCredentials(legacyCredentialsFile)
+      : undefined;
+    if (!legacyCredentials) return undefined;
+
+    try {
+      await extensionContext.secrets.store(
+        subscriptionCredentialsSecretKey,
+        formatSubscriptionCredentials(legacyCredentials.username, legacyCredentials.password),
+      );
+      if (!configuredSubscriptionCredentialsFile) {
+        try {
+          await deleteHostFile(runner, subscriptionCredentialsFile, settings.pathValue, process.env);
+        } catch (error) {
+          console.warn(`[aap-demo] Could not remove migrated subscription credentials file: ${formatCommandError(error)}`);
+        }
+      }
+    } catch {
+      // The protected file remains available if Podman Desktop secret storage is unavailable.
+    }
+    return legacyCredentials;
+  };
+  const saveSubscriptionCredentials = async (username: string, password: string): Promise<void> => {
+    const contents = formatSubscriptionCredentials(username, password);
+    try {
+      await extensionContext.secrets.store(subscriptionCredentialsSecretKey, contents);
+    } catch {
+      await saveHostFile(runner, subscriptionCredentialsFile, settings.pathValue, process.env, contents);
+      await extensionApi.window.showWarningMessage(
+        'Podman Desktop secure storage is unavailable. The Red Hat credentials were saved in the protected local credentials file instead.',
+      );
+      return;
+    }
+
+    if (!configuredSubscriptionCredentialsFile) {
+      try {
+        await deleteHostFile(runner, subscriptionCredentialsFile, settings.pathValue, process.env);
+      } catch (error) {
+        console.warn(`[aap-demo] Could not remove migrated subscription credentials file: ${formatCommandError(error)}`);
+      }
+    }
+  };
+  void loadSavedSubscriptionCredentials().catch(error => {
+    console.warn(`[aap-demo] Could not load saved Red Hat subscription credentials: ${formatCommandError(error)}`);
+  });
   const findValidPullSecret = async (): Promise<string | undefined> => {
     for (const candidate of pullSecretCandidates(settings.pullSecretPath)) {
       const contents = await readHostFile(runner, candidate, settings.pathValue, process.env);
@@ -249,13 +339,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     });
   };
   const offerSubscriptionCredentials = async (): Promise<boolean> => {
-    const existingCredentials = await readHostFile(
-      runner,
-      subscriptionCredentialsFile,
-      settings.pathValue,
-      process.env,
-    );
-    if (existingCredentials && hasUsableSubscriptionCredentials(existingCredentials)) {
+    const existingCredentials = await loadSavedSubscriptionCredentials();
+    if (existingCredentials) {
       const replace = await extensionApi.window.showWarningMessage(
         missingSubscriptionWarningMessage,
         'Replace credentials',
@@ -268,7 +353,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
 
     const username = await extensionApi.window.showInputBox({
       title: 'Red Hat subscription credentials',
-      prompt: 'Enter your Red Hat account username or email. It will be saved securely for subscription attachment.',
+      prompt: 'Enter your Red Hat account username or email. Podman Desktop will save it in secure secret storage.',
       ignoreFocusOut: true,
       placeHolder: 'username@example.com',
       validateInput: value => value.trim() ? undefined : 'A Red Hat username is required.',
@@ -277,7 +362,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
 
     const password = await extensionApi.window.showInputBox({
       title: 'Red Hat subscription credentials',
-      prompt: 'Enter your Red Hat account password. It will be saved securely and never shown in command output.',
+      prompt: 'Enter your Red Hat account password. Podman Desktop will save it in secure secret storage.',
       password: true,
       ignoreFocusOut: true,
       validateInput: value => value ? undefined : 'A Red Hat password is required.',
@@ -285,13 +370,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (password === undefined) return false;
 
     try {
-      await saveHostFile(
-        runner,
-        subscriptionCredentialsFile,
-        settings.pathValue,
-        process.env,
-        formatSubscriptionCredentials(username, password),
-      );
+      await saveSubscriptionCredentials(username, password);
       if (await supportsAutoAttachSubscription()) {
         try {
           await service.saveRedHatSubscriptionLogin(username, password);
@@ -302,7 +381,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         }
       }
       await extensionApi.window.showInformationMessage(
-        'Red Hat subscription credentials saved securely. Attaching the subscription now.',
+        'Red Hat subscription credentials saved. Attaching the subscription now.',
       );
       return true;
     } catch (error) {
@@ -311,9 +390,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return false;
     }
   };
-  const attachWindowsSubscription = async (statusOutput?: string): Promise<string | undefined> => {
-    if (process.platform !== 'win32') return undefined;
-
+  const resolveSubscriptionController = async (statusOutput?: string) => {
     let status = parseStatusOutput(statusOutput ?? '');
     if (!status.routes[0] || !status.credentials[0] || !status.ingressCaFile) {
       const currentStatus = parseStatusOutput((await service.run('status')).stdout);
@@ -330,30 +407,53 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (!controllerUrl || !controllerCredentials) {
       throw new Error('AAP route or admin credentials were not found in aap-demo status output.');
     }
-    const ingressCa = status.ingressCaFile
-      ? await readHostFile(runner, status.ingressCaFile, settings.pathValue, process.env)
-      : undefined;
+    const ingressCaCandidates = [
+      status.ingressCaFile,
+      path.join(os.homedir(), '.local', 'state', 'aap-demo', 'certs', 'crc-ingress-ca.crt'),
+      path.join(os.homedir(), '.aap-demo', 'ca-bundle.crt'),
+    ].filter((candidate, index, candidates): candidate is string => (
+      Boolean(candidate) && candidates.indexOf(candidate) === index
+    ));
+    let ingressCa: string | undefined;
+    for (const candidate of ingressCaCandidates) {
+      const contents = await readHostFile(runner, candidate, settings.pathValue, process.env);
+      if (contents?.includes('-----BEGIN CERTIFICATE-----')) {
+        ingressCa = contents;
+        break;
+      }
+    }
     const controller = {
       url: controllerUrl,
       username: controllerCredentials.username,
       password: controllerCredentials.password,
       ...(ingressCa ? { ca: ingressCa } : {}),
     };
+    return controller;
+  };
+  const attachSubscription = async (statusOutput?: string): Promise<string | undefined> => {
+    const controller = await resolveSubscriptionController(statusOutput);
     const currentSubscription = await getControllerSubscriptionStatus(controller);
     if (currentSubscription.licensed) {
       const suffix = currentSubscription.subscriptionName ? ` (${currentSubscription.subscriptionName})` : '';
       return `Red Hat subscription is already attached${suffix}.`;
     }
 
-    let savedCredentials = await readHostFile(
-      runner,
-      subscriptionCredentialsFile,
-      settings.pathValue,
-      process.env,
-    );
-    let subscriptionCredentials = savedCredentials
-      ? parseSubscriptionCredentials(savedCredentials)
-      : undefined;
+    if (subscriptionManifestPath) {
+      const manifest = await readHostFileBuffer(
+        runner,
+        subscriptionManifestPath,
+        settings.pathValue,
+        process.env,
+      );
+      if (!manifest) {
+        throw new Error(`Could not read the subscription manifest file: ${subscriptionManifestPath}`);
+      }
+      const result = await attachRedHatSubscriptionManifest({ controller, manifest });
+      const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
+      return `Red Hat subscription manifest attached${suffix}.`;
+    }
+
+    let subscriptionCredentials = await loadSavedSubscriptionCredentials();
     if (!subscriptionCredentials && await supportsAutoAttachSubscription()
       && await service.hasSavedRedHatSubscriptionLogin()) {
       return 'AAP has no attached subscription, but aap-demo has a saved Red Hat login. Check AAP Settings → Subscription to finish attaching one.';
@@ -362,15 +462,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       if (!await offerSubscriptionCredentials()) {
         return 'Red Hat subscription attachment skipped because credentials were not saved.';
       }
-      savedCredentials = await readHostFile(
-        runner,
-        subscriptionCredentialsFile,
-        settings.pathValue,
-        process.env,
-      );
-      subscriptionCredentials = savedCredentials
-        ? parseSubscriptionCredentials(savedCredentials)
-        : undefined;
+      subscriptionCredentials = await loadSavedSubscriptionCredentials();
     }
     if (!subscriptionCredentials) {
       return 'Red Hat subscription attachment skipped because credentials were not saved.';
@@ -401,6 +493,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     }, settings.pathValue);
     return {
       ...prerequisites,
+      ...(currentSubscriptionStatus ? { subscription: currentSubscriptionStatus } : {}),
       pythonCli,
       cli: pythonCli.aapDemo
         ? {
@@ -571,12 +664,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         },
       };
       const result = action === 'deploy'
-        && process.platform === 'win32'
         && await supportsAutoAttachSubscription()
         ? await service.runDeployWithAutoAttachSubscription(commandOptions)
         : await service.run(action, idleState, commandOptions);
 
       if (action === 'status') {
+        currentSubscriptionStatus = undefined;
         const status = parseStatusOutput(result.stdout);
         if (panel) {
           try {
@@ -612,9 +705,38 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           } catch (error) {
             console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
           }
+          if (status.cluster.state === 'running' && status.routes.length && status.credentials.length) {
+            try {
+              const controller = await resolveSubscriptionController(result.stdout);
+              const subscription = await getControllerSubscriptionStatus(controller);
+              currentSubscriptionStatus = {
+                licensed: subscription.licensed,
+                ...(subscription.subscriptionName ? { name: subscription.subscriptionName } : {}),
+              };
+              status.subscription = currentSubscriptionStatus;
+            } catch (error) {
+              console.warn(
+                `[aap-demo] Could not check AAP subscription status: ${formatSubscriptionAttachmentError(error)}`,
+              );
+            }
+          }
         }
         status.addons = filterAddonsForPlatform(status.addons, process.platform);
-        if (status.toolVersion) currentCliVersion = status.toolVersion;
+        if (currentCliVersion === 'unknown') {
+          currentCliVersion = await detectCliVersion(
+            runner,
+            cliPath,
+            settings.pathValue,
+            process.env,
+            settings.cliArgsPrefix,
+          );
+        }
+        const reportedCliVersion = status.toolVersion?.trim();
+        if (reportedCliVersion && reportedCliVersion.toLowerCase() !== 'unknown') {
+          currentCliVersion = reportedCliVersion;
+        } else {
+          status.toolVersion = currentCliVersion;
+        }
         statusBar.text = formatStatusBarText(status);
         statusBar.tooltip = `Open the AAP Demo dashboard (${status.cluster.state})`;
         await postDashboardMessage({
@@ -637,7 +759,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       let completionMessage = `AAP Demo ${actionLabel} completed.`;
       if (action === 'deploy') {
         try {
-          const subscriptionMessage = await attachWindowsSubscription(result.stdout);
+          const subscriptionMessage = await attachSubscription(result.stdout);
           if (subscriptionMessage) {
             completionMessage = `${completionMessage} ${subscriptionMessage}`;
             const subscriptionSkipped = subscriptionMessage.includes('attachment skipped');
@@ -660,6 +782,28 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       await extensionApi.window.showInformationMessage(completionMessage);
       void runAction('status');
     } catch (error) {
+      if (action === 'deploy' && error instanceof CommandExecutionError) {
+        const deployOutput = `${error.stdout}\n${error.stderr}`;
+        if (containsMissingSubscriptionWarning(deployOutput)) {
+          try {
+            const subscriptionMessage = await attachSubscription(deployOutput);
+            if (subscriptionMessage && !subscriptionMessage.includes('attachment skipped')) {
+              await postDashboardMessage({
+                type: 'command-output',
+                stream: 'stdout',
+                text: `${subscriptionMessage}\nRetry Deploy to finish the deployment.\n`,
+              });
+              await extensionApi.window.showInformationMessage(
+                `${subscriptionMessage} Retry Deploy to finish the deployment.`,
+              );
+              void runAction('status');
+              return;
+            }
+          } catch (subscriptionError) {
+            console.warn(`[aap-demo] Subscription recovery failed: ${formatCommandError(subscriptionError)}`);
+          }
+        }
+      }
       const message = formatAapDemoActionError(action, formatCommandError(error), process.platform, cliPath);
       await postDashboardMessage({ type: 'command-error', action, message });
       await extensionApi.window.showWarningMessage(`AAP Demo ${actionLabel} failed: ${message}`);
@@ -1206,7 +1350,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               enteredPullSecret.trim(),
             );
           } catch (error) {
-            const messageText = formatCommandError(error);
+            const messageText = formatSubscriptionAttachmentError(error);
             await postDashboardMessage({ type: 'command-error', message: messageText });
             await extensionApi.window.showWarningMessage(`Could not save the Red Hat pull secret: ${messageText}`);
           }
@@ -1233,6 +1377,34 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               'Could not open the Extensions catalog. Open the Extensions catalog and search for OpenShift Local.',
             );
           }
+        } else if (message.type === 'attach-subscription') {
+          try {
+            const subscriptionMessage = await attachSubscription();
+            if (subscriptionMessage) {
+              const skipped = subscriptionMessage.includes('attachment skipped');
+              await postDashboardMessage({
+                type: 'command-output',
+                stream: skipped ? 'stderr' : 'stdout',
+                text: `${subscriptionMessage}\n`,
+              });
+              if (skipped) {
+                await extensionApi.window.showWarningMessage(subscriptionMessage);
+              } else {
+                await extensionApi.window.showInformationMessage(subscriptionMessage);
+              }
+            }
+          } catch (error) {
+            const messageText = formatCommandError(error);
+            await postDashboardMessage({
+              type: 'command-error',
+              action: 'attach-subscription',
+              message: messageText,
+            });
+            await extensionApi.window.showWarningMessage(
+              `Red Hat subscription attachment failed: ${messageText}`,
+            );
+          }
+          await runAction('status');
         } else if (message.type === 'copy-text') {
           let copied = false;
           try {

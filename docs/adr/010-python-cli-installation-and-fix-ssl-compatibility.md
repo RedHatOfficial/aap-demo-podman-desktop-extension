@@ -83,6 +83,28 @@ the existing settings and credential workflows, add
 `$HOME/.config/aap-demo/pull-secret.txt` as the preferred default pull-secret
 location, and retain existing paths and configured overrides.
 
+### Attach an AAP subscription through supported controller APIs
+
+Before offering subscription attachment, check the controller's license
+status. Hide the action when the controller already reports a valid
+subscription, and show the verified subscription status in the dashboard.
+
+Expose `aap-demo.subscriptionManifestPath` as a file-path preference for a
+complete Red Hat subscription manifest ZIP. When configured, upload that
+manifest to the controller config endpoint as base64 JSON and verify the
+resulting license through the controller config API. When the path is empty,
+prompt for Red Hat account credentials and use the controller's public
+subscriptions and attach endpoints. Do not put usernames or passwords in
+ordinary extension preferences: store them with Podman Desktop's
+`ExtensionContext.secrets` API, migrate the legacy default credential file, and
+retain the protected-file fallback if secret storage is unavailable.
+
+When the installed Python CLI advertises `--auto-attach-subscription`, save the
+login through the CLI's credential-store command and pass that public deploy
+flag. Detect the capability before using it; do not assume every published CLI
+version supports it. Subscription manifest paths and account credentials remain
+separate inputs.
+
 ### Gate Fix SSL on a released public recovery action
 
 Do not treat `trust.install_ca` as a command, assume `status` installs trust
@@ -118,6 +140,12 @@ steps. Package installation and updates use pipx directly and no longer
 depend on mutating an `aap-demo` checkout or invoking a legacy wrapper's
 `update` command. Existing CLI data and source directories remain in place.
 
+Subscription attachment works without writing Red Hat credentials into
+extension preferences. Users can choose a manifest ZIP path or use saved
+account credentials, and the dashboard reports the controller's verified
+license state. CLI-specific auto-attachment remains gated on the installed
+package's advertised public option.
+
 The extension must adapt its environment mappings, executable lookup, status
 parser, dashboard messages, and documentation to the Python CLI. Fix SSL
 compatibility remains an upstream release dependency; it must not be marked
@@ -129,5 +157,7 @@ verified.
 - [Python for Windows](https://docs.python.org/3/using/windows.html)
 - [pipx installation guide](https://pipx.pypa.io/latest/how-to/install-pipx.html)
 - [aap-demo on PyPI](https://pypi.org/project/aap-demo/)
+- [Red Hat AAP subscription management](https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.5/html/configuring_automation_execution/assembly-controller-subscription-management)
+- [Ansible Controller license module](https://docs.ansible.com/projects/ansible/13/collections/awx/awx/license_module.html)
 - [ADR-015: upstream ingress CA trust](https://github.com/RedHatOfficial/aap-demo/blob/main/docs/adr/015-ingress-ca-user-store-trust.md)
 - [Upstream issue #476](https://github.com/RedHatOfficial/aap-demo/issues/476)

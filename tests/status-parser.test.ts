@@ -46,6 +46,9 @@ Tool:        0.4.0
 Built:       2026-10-02T12:00:00Z
 
 Infra:       OpenShift Local (CRC)
+MicroShift:  4.22.0
+AAP:         2.7.20261207
+CSV:         aap-operator.v2.7.0-0.1796272882
 Cluster:     \x1b[1;32mrunning\x1b[0m (crc-microshift)
 
 Kubeconfig:  /Users/example/.aap-demo/kubeconfig.microshift
@@ -69,6 +72,9 @@ Addons:
       toolVersion: '0.4.0',
       built: '2026-10-02T12:00:00Z',
       infra: 'OpenShift Local (CRC)',
+      microshiftVersion: '4.22.0',
+      aapVersion: '2.7.20261207',
+      aapOperatorVersion: 'aap-operator.v2.7.0-0.1796272882',
       cluster: { state: 'running', name: 'crc-microshift' },
       kubeconfig: '/Users/example/.aap-demo/kubeconfig.microshift',
       routes: ['https://aap-aap-operator.apps.127.0.0.1.nip.io'],

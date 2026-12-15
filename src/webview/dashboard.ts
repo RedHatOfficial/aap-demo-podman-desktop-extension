@@ -109,7 +109,9 @@ const statusSummary = document.querySelector<HTMLParagraphElement>('#status-summ
 const statusState = document.querySelector<HTMLSpanElement>('#status-state');
 const statusDot = document.querySelector<HTMLSpanElement>('#status-dot');
 const lastUpdated = document.querySelector<HTMLSpanElement>('#last-updated');
-const infra = document.querySelector<HTMLParagraphElement>('#infra');
+const microshiftVersion = document.querySelector<HTMLParagraphElement>('#microshift-version');
+const aapVersion = document.querySelector<HTMLParagraphElement>('#aap-version');
+const aapOperatorVersion = document.querySelector<HTMLParagraphElement>('#aap-operator-version');
 const kubeconfig = document.querySelector<HTMLParagraphElement>('#kubeconfig');
 const toolVersion = document.querySelector<HTMLParagraphElement>('#tool-version');
 const routes = document.querySelector<HTMLDivElement>('#routes');
@@ -124,6 +126,7 @@ const updateCli = document.querySelector<HTMLButtonElement>('#update-cli');
 const checkPythonCli = document.querySelector<HTMLButtonElement>('#check-python-cli');
 const setupExtension = document.querySelector<HTMLButtonElement>('#setup-extension');
 const pullSecretSetup = document.querySelector<HTMLButtonElement>('#pull-secret-setup');
+const addSubscription = document.querySelector<HTMLButtonElement>('#add-subscription');
 const runtimeHelp = document.querySelector<HTMLDivElement>('#extension-runtime-help');
 const runtimeMessage = document.querySelector<HTMLParagraphElement>('#extension-runtime-message');
 const installRuntime = document.querySelector<HTMLButtonElement>('#install-runtime');
@@ -230,6 +233,7 @@ function isCommandRequest(message: unknown): boolean {
   if (typeof message !== 'object' || message === null) return false;
   const candidate = message as { type?: unknown; action?: unknown };
   return candidate.type === 'addon' || candidate.type === 'deploy-all-addons'
+    || candidate.type === 'attach-subscription'
     || (candidate.type === 'run' && candidate.action !== 'status');
 }
 
@@ -359,25 +363,30 @@ async function copyValue(button: HTMLButtonElement, value: string): Promise<void
 
 function renderRoutes(status: AapDemoStatus): void {
   clear(routes);
-  if (!routes || status.routes.length === 0) {
+  const aoUrl = status.addons.find(addon => addon.name.toLowerCase() === 'ao')?.url;
+  const routeEntries = status.routes.map(url => ({ url, label: '' }));
+  if (aoUrl && !routeEntries.some(route => route.url === aoUrl)) {
+    routeEntries.push({ url: aoUrl, label: 'AO' });
+  }
+  if (!routes || routeEntries.length === 0) {
     routes?.append(emptyMessage('No routes available.'));
     return;
   }
-  for (const route of status.routes) {
+  for (const route of routeEntries) {
     const row = document.createElement('div');
     row.className = 'list-row';
     const link = document.createElement('a');
-    addExternalLink(link, route);
-    link.textContent = route;
+    addExternalLink(link, route.url);
+    link.textContent = route.label ? `${route.label}: ${route.url}` : route.url;
     const copy = document.createElement('button');
     copy.className = 'small';
     copy.type = 'button';
     copy.textContent = 'Copy';
-    copy.setAttribute('aria-label', `Copy ${route}`);
+    copy.setAttribute('aria-label', `Copy ${route.label ? `${route.label} URL` : route.url}`);
     copy.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
-      void copyValue(copy, route);
+      void copyValue(copy, route.url);
     });
     row.append(link, copy);
     routes.append(row);
@@ -548,14 +557,28 @@ function renderStatus(
     statusSummary.textContent = `${status.infra ?? 'Infrastructure unknown'}${clusterName}`;
   }
   if (lastUpdated) lastUpdated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
-  if (infra) infra.textContent = `Infrastructure: ${status.infra ?? 'unknown'}`;
+  if (microshiftVersion) microshiftVersion.textContent = `MicroShift: ${status.microshiftVersion ?? 'unknown'}`;
+  if (aapVersion) aapVersion.textContent = `AAP: ${status.aapVersion ?? 'unknown'}`;
+  if (aapOperatorVersion) aapOperatorVersion.textContent = `AAP operator version: ${status.aapOperatorVersion ?? 'unknown'}`;
   if (kubeconfig) kubeconfig.textContent = `Kubeconfig: ${status.kubeconfig ?? 'unknown'}`;
   if (toolVersion) toolVersion.textContent = `CLI: ${status.toolVersion ?? 'unknown'}`;
   renderRoutes(status);
   renderCredentials(status);
+  if (addSubscription) {
+    addSubscription.hidden = status.cluster.state !== 'running'
+      || status.routes.length === 0
+      || status.credentials.length === 0
+      || status.subscription?.licensed === true;
+  }
   if (fixSslButton) fixSslButton.hidden = !shouldShowFixSsl(status, supportsTrustCa);
   renderAddons(status);
 }
+
+addSubscription?.addEventListener('click', () => {
+  addSubscription.disabled = true;
+  addSubscription.textContent = 'Adding subscription...';
+  postToHost({ type: 'attach-subscription' });
+});
 
 function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
   clear(prerequisiteList);
@@ -598,6 +621,16 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
       helpUrl: undefined,
       actionLabel: undefined,
     },
+    ...(prerequisites.subscription ? [{
+      label: 'Red Hat subscription',
+      valid: prerequisites.subscription.licensed,
+      detail: prerequisites.subscription.licensed
+        ? prerequisites.subscription.name ?? 'Registered'
+        : 'Not registered',
+      helpText: undefined,
+      helpUrl: undefined,
+      actionLabel: undefined,
+    }] : []),
     {
       label: 'Memory',
       valid: prerequisites.memory.valid,

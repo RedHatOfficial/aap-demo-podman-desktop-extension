@@ -7,6 +7,9 @@ export interface AapDemoStatus {
   toolVersion?: string;
   built?: string;
   infra?: string;
+  microshiftVersion?: string;
+  aapVersion?: string;
+  aapOperatorVersion?: string;
   cluster: {
     state: ClusterState;
     name?: string;
@@ -14,6 +17,10 @@ export interface AapDemoStatus {
   kubeconfig?: string;
   ingressCaFile?: string;
   ingressCaTrust?: IngressCaTrustState;
+  subscription?: {
+    licensed: boolean;
+    name?: string;
+  };
   routes: string[];
   credentials: Array<{
     namespace: string;
@@ -149,6 +156,12 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     if (built) status.built = built[1];
     const infra = trimmed.match(/^Infra:\s*(.+)$/);
     if (infra) status.infra = infra[1];
+    const microshift = trimmed.match(/^MicroShift:\s*(.+)$/);
+    if (microshift) status.microshiftVersion = microshift[1];
+    const aap = trimmed.match(/^AAP:\s*(.+)$/);
+    if (aap) status.aapVersion = aap[1];
+    const csv = trimmed.match(/^CSV:\s*(.+)$/);
+    if (csv) status.aapOperatorVersion = csv[1];
     const cluster = trimmed.match(/^Cluster:\s*(.+)$/);
     if (cluster) status.cluster = parseCluster(cluster[1]);
     const kubeconfig = trimmed.match(/^Kubeconfig:\s*(.+)$/);

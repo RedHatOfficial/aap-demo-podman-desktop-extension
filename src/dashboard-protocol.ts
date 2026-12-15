@@ -29,6 +29,7 @@ export type DashboardRequestMessage =
   | { type: 'pah-token-response'; token?: string }
   | { type: 'pull-secret-response'; pullSecret?: string }
   | { type: 'request-pull-secret' }
+  | { type: 'attach-subscription' }
   | { type: 'run'; action: AapDemoAction; idleState?: boolean }
   | { type: 'addon'; action: AddonAction; addon: string; llmProvider?: AoLlmProvider }
   | { type: 'deploy-all-addons'; addons: string[]; aoLlmProvider?: AoLlmProvider }
@@ -155,6 +156,7 @@ export function isDashboardRequestMessage(message: unknown): message is Dashboar
     return candidate.pullSecret === undefined || typeof candidate.pullSecret === 'string';
   }
   if (candidate.type === 'request-pull-secret') return true;
+  if (candidate.type === 'attach-subscription') return true;
   if (candidate.type === 'run') {
     return supportedActions.has(candidate.action as AapDemoAction);
   }

@@ -112,6 +112,7 @@
           <button class="small prerequisite-action" id="update-cli" title="Upgrade the pipx-managed aap-demo package" hidden>Update aap-demo</button>
           <button class="small primary prerequisite-action" id="setup-extension" hidden>Set up local extension updates</button>
           <button class="small primary prerequisite-action" id="pull-secret-setup" hidden>Add pull secret</button>
+          <button class="small primary prerequisite-action" id="add-subscription" hidden>Add Red Hat subscription</button>
           <div class="extension-runtime-help" id="extension-runtime-help" hidden>
             <p id="extension-runtime-message"></p>
             <div class="extension-runtime-actions">
@@ -160,7 +161,9 @@
         </section>
         <section class="card">
           <h2>Environment</h2>
-          <p id="infra">Infrastructure: unknown</p>
+          <p id="microshift-version" class="muted">MicroShift: unknown</p>
+          <p id="aap-version" class="muted">AAP: unknown</p>
+          <p id="aap-operator-version" class="muted">AAP operator version: unknown</p>
           <p id="kubeconfig" class="muted">Kubeconfig: unknown</p>
           <p id="tool-version" class="muted">CLI: unknown</p>
         </section>

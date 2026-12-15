@@ -27,6 +27,7 @@ export interface PrerequisiteStatus {
   crc: { available: boolean; path?: string };
   pullSecret: { configured: boolean; exists: boolean; path?: string };
   memory: { value: number; valid: boolean; minimum: number };
+  subscription?: { licensed: boolean; name?: string };
   ready: boolean;
   pythonCli?: PythonCliReadiness;
 }

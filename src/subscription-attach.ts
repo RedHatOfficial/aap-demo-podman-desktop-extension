@@ -72,6 +72,18 @@ function normalizeControllerUrl(url: string): URL {
   return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
 }
 
+export function formatSubscriptionAttachmentError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain/i.test(message)) {
+    return [
+      'Podman Desktop could not verify AAP’s TLS certificate while checking the subscription.',
+      'The CRC ingress CA may be stale or unavailable to the extension. Refresh AAP Demo status and retry; if it persists, rerun Deploy to refresh the ingress CA.',
+      `Details: ${message}`,
+    ].join('\n');
+  }
+  return message;
+}
+
 export function requestControllerJson(
   controller: ControllerCredentials,
   method: 'GET' | 'POST',
@@ -190,5 +202,37 @@ export async function attachRedHatSubscription({
   return {
     status: 'attached',
     subscriptionName: subscriptionLabel(attachedSubscription) ?? subscriptionLabel(selectedSubscription),
+  };
+}
+
+export interface AttachRedHatSubscriptionManifestOptions {
+  controller: ControllerCredentials;
+  manifest: Buffer;
+  requestJson?: JsonRequester;
+}
+
+export async function attachRedHatSubscriptionManifest({
+  controller,
+  manifest,
+  requestJson = requestControllerJson,
+}: AttachRedHatSubscriptionManifestOptions): Promise<AttachRedHatSubscriptionResult> {
+  if (manifest.length < 2 || manifest[0] !== 0x50 || manifest[1] !== 0x4b) {
+    throw new Error('The selected subscription manifest is not a ZIP file. Choose the complete .zip manifest.');
+  }
+
+  await requestJson(
+    controller,
+    'POST',
+    '/api/controller/v2/config/',
+    { manifest: manifest.toString('base64') },
+  );
+
+  const subscription = await getControllerSubscriptionStatus(controller, requestJson);
+  if (!subscription.licensed) {
+    throw new Error('AAP did not report a valid subscription after applying the manifest.');
+  }
+  return {
+    status: 'attached',
+    subscriptionName: subscription.subscriptionName,
   };
 }

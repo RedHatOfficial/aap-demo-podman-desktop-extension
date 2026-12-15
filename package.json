@@ -76,6 +76,12 @@
           "default": "",
           "description": "Path to the Red Hat pull-secret.txt file."
         },
+        "aap-demo.subscriptionManifestPath": {
+          "type": "string",
+          "format": "file",
+          "default": "",
+          "description": "Optional path to a Red Hat Ansible Automation Platform subscription manifest (.zip). When set, the Add Red Hat subscription action uploads this manifest instead of prompting for Red Hat account credentials."
+        },
         "aap-demo.cpus": {
           "type": "integer",
           "minimum": 8,

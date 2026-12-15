@@ -688,7 +688,7 @@ describe('extension activation', () => {
     expect(readFileSync(logFile, 'utf8')).not.toContain('start');
   });
 
-  it.runIf(process.platform === 'win32')('continues deploying and prompts after checking AAP when credentials are not saved', async () => {
+  it('continues deploying and prompts after checking AAP when credentials are not saved', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-activation-'));
     temporaryRoots.push(root);
     const configuredCliPath = path.join(root, 'aap-demo.cmd');
@@ -751,7 +751,7 @@ describe('extension activation', () => {
     expect(subscriptionAttach.attachRedHatSubscription).not.toHaveBeenCalled();
   });
 
-  it.runIf(process.platform === 'win32')('skips the credential prompt when AAP already has a valid subscription', async () => {
+  it('skips the credential prompt when AAP already has a valid subscription', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-existing-license-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -814,7 +814,7 @@ describe('extension activation', () => {
     }
   });
 
-  it.runIf(process.platform === 'win32')('does not prompt again when aap-demo already has the Red Hat login saved', async () => {
+  it('does not prompt again when aap-demo already has the Red Hat login saved', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-keyring-login-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -867,7 +867,7 @@ describe('extension activation', () => {
     }
   });
 
-  it.runIf(process.platform === 'win32')('uses the saved ingress CA when attaching a Windows subscription', async () => {
+  it('uses the saved ingress CA when attaching a subscription', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-ca-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -921,7 +921,7 @@ describe('extension activation', () => {
     }
   });
 
-  it.runIf(process.platform === 'win32')('waits for and stores missing credentials after checking the current license', async () => {
+  it('waits for and stores missing credentials after checking the current license', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-prompt-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -995,7 +995,7 @@ describe('extension activation', () => {
     }
   });
 
-  it.runIf(process.platform === 'win32')('does not prompt again after a subscription attachment error', async () => {
+  it('does not prompt again after a subscription attachment error', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-attach-error-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
