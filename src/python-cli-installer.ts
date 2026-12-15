@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CommandExecutor } from './aap-demo-service';
 import { resolveExecutablePath } from './executable-path';
@@ -5,7 +7,6 @@ import {
   inspectWindowsPythonCliTools,
   nextWindowsPythonCliStep,
   python313Args,
-  pythonManager313Args,
   type CommandProbe,
   type PythonCliInstallStage,
   type PythonCliInstallStep,
@@ -14,7 +15,6 @@ import { systemTerminalLauncher, type RuntimeTerminalLauncher, type TerminalLaun
 
 const readWindowsPath = "[Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')";
 const stageNames: Record<PythonCliInstallStage, string> = {
-  'python-manager': 'the Python install manager',
   python313: 'Python 3.13',
   pipx: 'pipx',
   'aap-demo': 'the aap-demo CLI',
@@ -24,26 +24,38 @@ export interface PythonCliInstallResult {
   status: 'started' | 'needs-refresh' | 'complete' | 'failed';
   stage: PythonCliInstallStage;
   message: string;
+  completionFile?: string;
 }
 
 function commandText(step: PythonCliInstallStep): string {
   return step.commands.map(({ command, args }) => [command, ...args].join(' ')).join('\n');
 }
 
-export function createPythonCliTerminalLaunchSpec(step: PythonCliInstallStep): TerminalLaunchSpec {
-  // Stages come from the installer planner. Quote each native argument before
-  // passing the script through Windows Terminal's command-line parser.
+export function createPythonCliTerminalLaunchSpec(
+  step: PythonCliInstallStep,
+  completionFile = path.join(os.tmpdir(), `aap-demo-python-cli-${randomUUID()}.txt`),
+): TerminalLaunchSpec {
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const refreshPath = `$env:Path = (${readWindowsPath}, $env:Path | Where-Object { $_ }) -join ';'`;
   const script = [
-    `$env:Path = (${readWindowsPath}, $env:Path | Where-Object { $_ }) -join ';'`,
-    "$env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'",
+    "$ErrorActionPreference = 'Stop'",
+    refreshPath,
     '$env:PYLAUNCHER_ALLOW_INSTALL = $null',
+    'try {',
     ...step.commands.flatMap(({ command, args }) => [
-      `Write-Host ${quote([command, ...args].join(' '))}`,
-      `& ${[command, ...args].map(quote).join(' ')}`,
-      "if (-not $? -or $LASTEXITCODE -ne 0) { Read-Host 'Setup failed. Press Enter to close this terminal'; exit 1 }",
+      `  Write-Host ${quote([command, ...args].join(' '))}`,
+      `  & ${[command, ...args].map(quote).join(' ')}`,
+      "  if (-not $? -or $LASTEXITCODE -ne 0) { throw \"Command failed with exit code $LASTEXITCODE\" }",
+      `  ${refreshPath}`,
     ]),
-    "Read-Host 'Setup command finished. Press Enter to close this terminal, then select Check again in AAP Demo'",
+    `  [System.IO.File]::WriteAllText(${quote(completionFile)}, 'complete')`,
+    '} catch {',
+    `  [System.IO.File]::WriteAllText(${quote(completionFile)}, ('failed:' + $_.Exception.Message))`,
+    '  Write-Host ("Setup failed: " + $_.Exception.Message)',
+    "  Read-Host 'Setup failed. Press Enter to close this terminal'",
+    '  exit 1',
+    '}',
+    "Read-Host 'Python and aap-demo setup finished. Press Enter to close this terminal'",
   ].join('\n');
   return {
     command: 'wt.exe',
@@ -67,26 +79,23 @@ export async function refreshWindowsPythonCliPath(executor: CommandExecutor, bas
     // Keep the inherited PATH available when the registry-backed read fails.
   }
 
-  const pipx = resolveExecutablePath('pipx', updatedPath);
   const py = resolveExecutablePath('py', updatedPath) ?? 'py';
-  const pymanager = resolveExecutablePath('pymanager', updatedPath) ?? 'pymanager';
   const commands = [
-    ...(pipx ? [[pipx]] : []),
     [py, ...python313Args, '-m', 'pipx'],
-    [pymanager, ...pythonManager313Args, '-m', 'pipx'],
   ];
   for (const [command, ...prefix] of commands) {
     try {
       const result = await executor.run(command, [...prefix, 'environment', '--value', 'PIPX_BIN_DIR'], {
         env: {
           ...process.env, PATH: updatedPath, PYTHONUTF8: '1',
-          PYTHON_MANAGER_AUTOMATIC_INSTALL: 'false', PYLAUNCHER_ALLOW_INSTALL: undefined,
+          PYLAUNCHER_ALLOW_INSTALL: undefined,
         },
         timeout: 5_000,
       });
       const pipxBin = result.stdout.trim();
       if (result.exitCode === 0 && path.win32.isAbsolute(pipxBin) && !/[;\r\n]/.test(pipxBin)) {
-        return appendWindowsPath(pipxBin, updatedPath);
+        // Keep registered system command paths first so pipx's user bin cannot shadow them.
+        return appendWindowsPath(updatedPath, pipxBin);
       }
     } catch {
       // Try the Python module if pipx could not be invoked directly.
@@ -95,66 +104,84 @@ export async function refreshWindowsPythonCliPath(executor: CommandExecutor, bas
   return updatedPath;
 }
 
+/** Resolve the pipx venv's signed Python executable and verify its module entry point. */
+export async function resolveWindowsPipxAapDemoPython(
+  executor: CommandExecutor,
+  basePath: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  const py = resolveExecutablePath('py', basePath) ?? 'py';
+  const options = {
+    env: {
+      ...environment,
+      PATH: basePath,
+      PYTHONUTF8: '1',
+      PYLAUNCHER_ALLOW_INSTALL: undefined,
+    },
+    timeout: 10_000,
+  };
+  try {
+    const result = await executor.run(py, [
+      ...python313Args, '-m', 'pipx', 'environment', '--value', 'PIPX_LOCAL_VENVS',
+    ], options);
+    const venvs = result.stdout.trim();
+    if (result.exitCode !== 0 || !path.win32.isAbsolute(venvs) || /[;\r\n]/.test(venvs)) return undefined;
+
+    const pythonPath = resolveExecutablePath(
+      path.win32.join(venvs, 'aap-demo', 'Scripts', 'python.exe'),
+      basePath,
+    );
+    if (!pythonPath) return undefined;
+
+    const version = await executor.run(pythonPath, ['-m', 'aap_demo', 'version'], options);
+    return version.exitCode === 0 ? pythonPath : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function appendWindowsPath(first: string, second: string): string {
   return [...new Set([first, second].flatMap(value => value.split(';')).filter(Boolean))].join(';');
 }
 
 export class PythonCliInstaller {
-  private pending?: { step: PythonCliInstallStep; result: PythonCliInstallResult };
-
   constructor(
     private readonly probe: CommandProbe,
     private readonly launcher: RuntimeTerminalLauncher = systemTerminalLauncher,
     private readonly configuredCliPath = 'aap-demo',
+    private readonly verifyCliReady?: () => Promise<boolean>,
   ) {}
 
-  async run(checkAgain = false): Promise<PythonCliInstallResult> {
-    if (this.pending && !checkAgain) return this.pending.result;
-
+  async run(): Promise<PythonCliInstallResult> {
     const state = await inspectWindowsPythonCliTools(this.probe, this.configuredCliPath);
-    const previousStep = this.pending?.step;
-    this.pending = undefined;
-
-    // If bootstrapping worked and only ensurepath was unfinished, repair PATH
-    // without reinstalling pipx. The final install must be able to invoke pipx.
-    const pipxOnPath = !state.aapDemo && state.python313 && await this.probe('pipx', ['--version']);
-    const step = state.aapDemo ? undefined : nextWindowsPythonCliStep({ ...state, pipx: pipxOnPath });
+    const cliReady = state.aapDemo && (this.verifyCliReady ? await this.verifyCliReady() : true);
+    const step = cliReady ? undefined : nextWindowsPythonCliStep({ ...state, aapDemo: false });
     if (!step) return { status: 'complete', stage: 'aap-demo', message: 'The aap-demo CLI is ready.' };
-    if (step.stage === 'pipx' && state.pipx) step.commands = step.commands.slice(1);
 
-    if (previousStep?.stage === step.stage) {
-      const restart = step.requiresFreshPowerShell ? ' Use a fresh PowerShell session before checking the result.' : '';
-      const cliRecovery = step.stage === 'aap-demo'
-        ? ' If pipx reported a path collision, inspect its output and set aap-demo.cliPath to the intended executable. If the installed executable is still missing, restart Podman Desktop and check the configured path.'
-        : '';
-      return this.failed(step, `Could not verify ${stageNames[step.stage]}.${restart}${cliRecovery}`);
-    }
-    if (step.stage === 'python-manager' && !await this.probe('winget', ['--version'])) {
-      return this.failed(step, 'WinGet is unavailable. Install App Installer from the Microsoft Store to enable WinGet, or install Python Install Manager directly from python.org. After a direct install, open a fresh PowerShell and run pymanager install 3.13, then retry setup.');
+    if (step.commands.some(({ command }) => command === 'winget') && !await this.probe('winget', ['--version'])) {
+      return this.failed(step, 'WinGet is unavailable. Install App Installer from the Microsoft Store, or install Python 3.13 from python.org. Then retry setup.');
     }
 
+    const completionFile = path.join(os.tmpdir(), `aap-demo-python-cli-${randomUUID()}.txt`);
     try {
-      await this.launcher.launch(createPythonCliTerminalLaunchSpec(step));
+      await this.launcher.launch(createPythonCliTerminalLaunchSpec(step, completionFile));
     } catch {
-      return this.failed(step, 'Could not open Windows Terminal. Open PowerShell to finish this stage manually.');
+      return this.failed(step, 'Could not open Windows Terminal. Open PowerShell to finish the commands below manually.');
     }
-    const followUp = step.requiresFreshPowerShell
-      ? 'Finish and close the installer, open a fresh PowerShell session to pick up PATH changes, then select Check again.'
-      : 'Finish and close the terminal, then select Check again.';
-    const result: PythonCliInstallResult = {
-      status: step.requiresFreshPowerShell ? 'needs-refresh' : 'started',
+
+    return {
+      status: 'started',
       stage: step.stage,
-      message: `PowerShell is open for ${stageNames[step.stage]}. ${followUp}`,
+      completionFile,
+      message: `PowerShell is installing ${stageNames[step.stage]} and any remaining setup components. Leave it open while setup runs; this dashboard will refresh when it finishes.`,
     };
-    this.pending = { step, result };
-    return result;
   }
 
   private failed(step: PythonCliInstallStep, reason: string): PythonCliInstallResult {
     return {
       status: 'failed',
       stage: step.stage,
-      message: `${reason}\n\nRetry setup or run this stage in PowerShell:\n${commandText(step)}`,
+      message: `${reason}\n\nRun these commands in PowerShell:\n${commandText(step)}`,
     };
   }
 }

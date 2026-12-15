@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { attachRedHatSubscription } from '../src/subscription-attach';
+import { EventEmitter } from 'node:events';
+import * as https from 'node:https';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  attachRedHatSubscription,
+  getControllerSubscriptionStatus,
+  requestControllerJson,
+} from '../src/subscription-attach';
+
+vi.mock('node:https', () => ({ request: vi.fn() }));
 
 const controller = {
   url: 'https://aap.example.test',
@@ -13,6 +21,22 @@ const subscription = {
 };
 
 describe('attachRedHatSubscription', () => {
+  it('reports an existing valid controller subscription before requesting Red Hat credentials', async () => {
+    const status = await getControllerSubscriptionStatus(controller, async (_controller, method, path) => {
+      expect(method).toBe('GET');
+      expect(path).toBe('/api/controller/v2/config/');
+      return {
+        license_info: {
+          valid_key: true,
+          license_type: 'enterprise',
+          subscription_name: 'Existing subscription',
+        },
+      };
+    });
+
+    expect(status).toEqual({ licensed: true, subscriptionName: 'Existing subscription' });
+  });
+
   it('attaches the first returned subscription id through the controller API', async () => {
     const calls: Array<{ method: string; path: string; body?: unknown }> = [];
     const result = await attachRedHatSubscription({
@@ -122,5 +146,40 @@ describe('attachRedHatSubscription', () => {
       status: 'attached',
       subscriptionName: 'Wrapped subscription',
     });
+  });
+});
+
+describe('requestControllerJson', () => {
+  it('uses the ingress CA while keeping TLS verification enabled', async () => {
+    const ca = '-----BEGIN CERTIFICATE-----\ncluster CA\n-----END CERTIFICATE-----';
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      statusMessage: 'OK',
+    });
+    const request = Object.assign(new EventEmitter(), {
+      write: vi.fn(),
+      end: vi.fn(() => {
+        callback(response as never);
+        response.emit('data', Buffer.from('{}'));
+        response.emit('end');
+      }),
+    });
+    let callback: (response: unknown) => void = () => undefined;
+    const httpsRequest = vi.mocked(https.request);
+    httpsRequest.mockImplementation(((...args: unknown[]) => {
+      callback = args[2] as (response: unknown) => void;
+      return request as never;
+    }) as never);
+
+    try {
+      await requestControllerJson({ ...controller, ca }, 'GET', '/api/controller/v2/config/');
+      expect(httpsRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ ca, rejectUnauthorized: true }),
+        expect.any(Function),
+      );
+    } finally {
+      httpsRequest.mockReset();
+    }
   });
 });

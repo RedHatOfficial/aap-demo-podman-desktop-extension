@@ -21,11 +21,14 @@ export async function applyCrcResourceSettings(
   crcPath: string,
   settings: CrcResourceSettings,
 ): Promise<void> {
-  const environment = {
+  const environment: NodeJS.ProcessEnv = {
     ...(settings.environment ?? process.env),
     ...(settings.pathValue ? { PATH: settings.pathValue } : {}),
-    QUIET: 'true',
   };
+  for (const key of Object.keys(environment)) {
+    if (key.toUpperCase() === 'QUIET') delete environment[key];
+  }
+  environment.QUIET = undefined;
   const command = resolveHostCommand(
     crcPath,
     settings.pathValue,

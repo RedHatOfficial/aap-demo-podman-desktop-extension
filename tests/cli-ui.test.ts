@@ -34,14 +34,16 @@ describe('CLI setup actions', () => {
     checkPythonCli: { hidden: true, disabled: false, title: '' },
   });
 
-  it('offers Install for a missing CLI and Update for a configured CLI using availability alone', () => {
+  it('offers Update only when the configured CLI is pipx-managed', () => {
     const ui = makeUi();
     renderCliActions(ui, false);
     expect(ui.installCli).toMatchObject({ hidden: false, disabled: false, title: expect.stringMatching(/Python.*pipx/) });
     expect(ui.updateCli.hidden).toBe(true);
-    renderCliActions(ui, true);
+    renderCliActions(ui, true, false);
     expect(ui.installCli.hidden).toBe(true);
-    expect(ui.updateCli).toMatchObject({ hidden: false, title: expect.stringContaining('aap-demo update') });
+    expect(ui.updateCli.hidden).toBe(true);
+    renderCliActions(ui, true, true);
+    expect(ui.updateCli).toMatchObject({ hidden: false, title: expect.stringContaining('pipx upgrade') });
   });
 
   it('shows Check again only for an open terminal and restores Install after a failed stage', () => {
@@ -60,6 +62,6 @@ describe('CLI setup actions', () => {
     renderPythonCliInstall(ui, { type: 'python-cli-install-complete', stage: 'aap-demo', message: 'CLI ready' });
     expect(ui.statusSummary.textContent).toBe('CLI ready');
     expect(ui.installCli.hidden).toBe(true);
-    expect(ui.updateCli.hidden).toBe(false);
+    expect(ui.updateCli.hidden).toBe(true);
   });
 });

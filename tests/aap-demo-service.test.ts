@@ -74,6 +74,97 @@ describe('AapDemoService', () => {
     await expect(service.supportsTrustCa()).resolves.toBe(false);
   });
 
+  it('detects the Python CLI auto-attach option from deploy help', async () => {
+    const run = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      stdout: 'options:\n  --auto-attach-subscription  Use the saved OS keyring login',
+      stderr: '',
+    });
+    const service = new AapDemoService({ run }, '/custom/bin/aap-demo');
+
+    await expect(service.supportsAutoAttachSubscription()).resolves.toBe(true);
+    expect(run).toHaveBeenCalledWith(
+      '/custom/bin/aap-demo',
+      ['deploy', '--help'],
+      expect.objectContaining({ env: expect.objectContaining({ QUIET: undefined }) }),
+    );
+  });
+
+  it('does not assume the auto-attach option exists in older CLI versions', async () => {
+    const run = vi.fn().mockResolvedValue({
+      exitCode: 0, stdout: 'usage: aap-demo deploy [--pull-secret PATH]', stderr: '',
+    });
+    await expect(new AapDemoService({ run }).supportsAutoAttachSubscription()).resolves.toBe(false);
+  });
+
+  it('runs deployment with the CLI keyring auto-attach option', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor, '/custom/bin/aap-demo');
+
+    await service.runDeployWithAutoAttachSubscription({ onStdout: vi.fn() });
+
+    expect(executor.calls[0]).toMatchObject({
+      command: '/custom/bin/aap-demo',
+      args: ['deploy', '--auto-attach-subscription'],
+      options: { env: { QUIET: undefined } },
+    });
+    expect(executor.calls[0]?.options?.onStdout).toBeTypeOf('function');
+  });
+
+  it.runIf(process.platform === 'win32')('preserves configured CA trust during Windows deployment', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor, '/custom/bin/aap-demo');
+    const environment = { AAP_DEMO_TRUST_CA: 'true' };
+
+    await service.run('deploy', undefined, { env: environment });
+    await service.runDeployWithAutoAttachSubscription({ env: environment });
+
+    expect(executor.calls.map(call => call.options?.env?.AAP_DEMO_TRUST_CA)).toEqual(['true', 'true']);
+  });
+
+  it('stores the developer login in aap-demo config secrets through stdin', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor, '/custom/bin/aap-demo');
+
+    await service.saveRedHatSubscriptionLogin('user@example.com', 'redhat-password');
+
+    expect(executor.calls[0]).toMatchObject({
+      command: '/custom/bin/aap-demo',
+      args: ['config', 'secrets', 'set', 'redhat-subscription-login'],
+      options: { input: JSON.stringify({
+        subscriptions_username: 'user@example.com',
+        subscriptions_password: 'redhat-password',
+      }) },
+    });
+    expect(executor.calls[0]?.args.join(' ')).not.toContain('redhat-password');
+  });
+
+  it('checks the config secret index for a saved Red Hat login without reading its value', async () => {
+    const run = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      stdout: JSON.stringify([{ name: 'redhat-subscription-login', backend: 'WindowsVaultKeyring' }]),
+      stderr: '',
+    });
+    const service = new AapDemoService({ run }, '/custom/bin/aap-demo');
+
+    await expect(service.hasSavedRedHatSubscriptionLogin()).resolves.toBe(true);
+    expect(run).toHaveBeenCalledWith(
+      '/custom/bin/aap-demo',
+      ['--output', 'json', 'config', 'secrets', 'list'],
+      expect.objectContaining({ env: expect.objectContaining({ QUIET: undefined }) }),
+    );
+  });
+
+  it('reports no saved Red Hat login when config secrets contains another credential', async () => {
+    const run = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      stdout: JSON.stringify([{ name: 'galaxy-token', backend: 'WindowsVaultKeyring' }]),
+      stderr: '',
+    });
+
+    await expect(new AapDemoService({ run }).hasSavedRedHatSubscriptionLogin()).resolves.toBe(false);
+  });
+
   it.each([
     ['bare prose', 'trust-ca is unavailable in this release.', false],
     ['indented prose', 'Commands:\n  status     Show status\n  trust-ca is unavailable in this release.', false],
@@ -106,8 +197,9 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: '/custom/bin/aap-demo',
       args,
-      options: { env: { QUIET: 'true', PYTHONUTF8: '1' } },
+      options: { env: { PYTHONUTF8: '1' } },
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   it('passes the desired idle state to the CLI', async () => {
@@ -119,8 +211,8 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: 'aap-demo',
       args: ['idle', 'false'],
-      options: { env: { QUIET: 'true' } },
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   it('allows repair to use interactive CA trust setup', async () => {
@@ -145,8 +237,8 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: 'aap-demo',
       args: ['status'],
-      options: { env: { QUIET: 'true' } },
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   it('resolves the CLI path for each command so a newly installed shim is used', async () => {
@@ -164,16 +256,32 @@ describe('AapDemoService', () => {
     ]);
   });
 
-  it('always runs the CLI quietly for Podman Desktop', async () => {
+  it('does not set QUIET for status, lifecycle, or add-on commands', async () => {
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor);
 
     await service.run('status');
+    await service.run('deploy');
+    await service.runAddon('enable', 'keycloak');
 
-    expect(executor.calls[0]?.options?.env?.QUIET).toBe('true');
+    for (const call of executor.calls) {
+      expect(call.options?.env?.QUIET).toBeUndefined();
+    }
   });
 
-  it('skips interactive CA trust setup for silent actions but not Repair or Fix SSL', async () => {
+  it('removes inherited quiet environment keys before launching the CLI', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor);
+
+    await service.run('deploy', undefined, {
+      env: { QUIET: 'true', quiet: 'true' },
+    });
+
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
+    expect(executor.calls[0]?.options?.env?.quiet).toBeUndefined();
+  });
+
+  it('skips interactive CA trust setup for standard actions but not Repair or Fix SSL', async () => {
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor);
 
@@ -181,7 +289,8 @@ describe('AapDemoService', () => {
     await service.run('repair');
     await service.run('trust-ca');
 
-    expect(executor.calls[0]?.options?.env?.AAP_DEMO_TRUST_CA).toBe('false');
+    expect(executor.calls[0]?.options?.env?.AAP_DEMO_TRUST_CA)
+      .toBe(process.platform === 'win32' ? undefined : 'false');
     expect(executor.calls[1]?.options?.env?.AAP_DEMO_TRUST_CA).toBeUndefined();
     expect(executor.calls[2]?.options?.env?.AAP_DEMO_TRUST_CA).toBeUndefined();
   });
@@ -208,13 +317,26 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: 'aap-demo',
       args: ['enable', 'mcp-server'],
-      options: { env: { QUIET: 'true' } },
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
     expect(executor.calls[1]).toMatchObject({
       command: 'aap-demo',
       args: ['disable', 'mcp-server'],
-      options: { env: { QUIET: 'true' } },
     });
+    expect(executor.calls[1]?.options?.env?.QUIET).toBeUndefined();
+  });
+
+  it('lists available add-ons using the CLI structured enable list', async () => {
+    const executor = new RecordingExecutor();
+    const service = new AapDemoService(executor);
+
+    await service.listAvailableAddons();
+
+    expect(executor.calls[0]).toMatchObject({
+      command: 'aap-demo',
+      args: ['enable', '--output', 'json'],
+    });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   it('passes configured pull secret, CPU, and memory settings to the CLI', async () => {
@@ -290,7 +412,6 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: executable,
       args: [
-        '--env=QUIET=true',
         '--env=AAP_DEMO_TRUST_CA=false',
         '--env=PYTHONIOENCODING=utf-8',
         '--env=PYTHONUTF8=1',
@@ -300,8 +421,8 @@ describe('AapDemoService', () => {
         '/home/test/.local/bin/aap-demo',
         'deploy',
       ],
-      options: { env: expect.objectContaining({ QUIET: 'true' }) },
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   it('resolves a bare CLI name through the host shell in Flatpak', async () => {
@@ -317,7 +438,6 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: executable,
       args: [
-        '--env=QUIET=true',
         '--env=AAP_DEMO_TRUST_CA=false',
         '--env=PYTHONIOENCODING=utf-8',
         '--env=PYTHONUTF8=1',
@@ -378,7 +498,6 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]).toMatchObject({
       command: executable,
       args: [
-        '--env=QUIET=true',
         '--env=AAP_DEMO_TRUST_CA=false',
         '--env=PYTHONIOENCODING=utf-8',
         '--env=PYTHONUTF8=1',

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseStatusOutput } from '../src/status-parser';
+import {
+  mergeAvailableAddons,
+  parseAvailableAddonsOutput,
+  parseStatusOutput,
+} from '../src/status-parser';
 
 describe('parseStatusOutput', () => {
   it('reads Python CLI status fields following the TLS section', () => {
@@ -8,6 +12,7 @@ describe('parseStatusOutput', () => {
       'Cluster:     running (crc-microshift)',
       'TLS:',
       '----',
+      '  Ingress CA file: C:\\Users\\example\\.aap-demo\\certs\\crc-ingress-ca.crt',
       '  System trust:      trusted',
       '  Browser trust:     not trusted',
       '',
@@ -23,6 +28,7 @@ describe('parseStatusOutput', () => {
     expect(status).toEqual({
       toolVersion: '2.0.0rc4 (unknown)',
       cluster: { state: 'running', name: 'crc-microshift' },
+      ingressCaFile: 'C:\\Users\\example\\.aap-demo\\certs\\crc-ingress-ca.crt',
       ingressCaTrust: 'not-trusted',
       kubeconfig: '~/.local/state/aap-demo/kubeconfig.microshift',
       routes: ['https://aap.apps.example.test'],
@@ -126,5 +132,28 @@ Fleet:
   node-1 running`);
 
     expect(status.addons).toEqual([{ name: 'portal', state: 'enabled' }]);
+  });
+});
+
+describe('available add-on output', () => {
+  it('parses the JSON list produced by aap-demo enable without an add-on name', () => {
+    expect(parseAvailableAddonsOutput('["ao","keycloak","monitoring"]')).toEqual([
+      'ao', 'keycloak', 'monitoring',
+    ]);
+  });
+
+  it('merges available add-ons with reported states and defaults unreported choices to disabled', () => {
+    expect(mergeAvailableAddons(
+      ['ao', 'keycloak', 'monitoring'],
+      [
+        { name: 'ao', state: 'enabled' },
+        { name: 'monitoring', state: 'disabled' },
+        { name: 'removed-addon', state: 'enabled' },
+      ],
+    )).toEqual([
+      { name: 'ao', state: 'enabled' },
+      { name: 'keycloak', state: 'disabled' },
+      { name: 'monitoring', state: 'disabled' },
+    ]);
   });
 });

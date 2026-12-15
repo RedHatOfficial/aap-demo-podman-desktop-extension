@@ -139,6 +139,31 @@ describe('shouldAutomaticallyInstallCli', () => {
 });
 
 describe('inspectPythonCliReadiness', () => {
+  it('does not accept an invokable legacy default command without the pipx package', async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-cli-readiness-'));
+    temporaryRoots.push(directory);
+    for (const name of ['aap-demo', 'pipx']) {
+      const executable = path.join(directory, name);
+      writeFileSync(executable, '#!/bin/sh\n');
+      chmodSync(executable, 0o755);
+    }
+    const executor: CommandExecutor = {
+      async run(command, args = []) {
+        if (path.basename(command) === 'pipx' && args[0] === 'runpip') {
+          return { exitCode: 1, stdout: '', stderr: 'No pipx environment named aap-demo' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    };
+
+    await expect(inspectPythonCliReadiness('aap-demo', directory, {}, 'linux', executor))
+      .resolves.toMatchObject({
+        aapDemo: false,
+        pipx: true,
+        pipxManagedAapDemo: false,
+      });
+  });
+
   it('reports Windows Python and pipx separately from a working configured CLI', async () => {
     const { directory, executable } = createExecutable('py.exe');
     const calls: Array<{ command: string; args: readonly string[] }> = [];
@@ -155,14 +180,15 @@ describe('inspectPythonCliReadiness', () => {
       .resolves.toEqual({
         aapDemo: true,
         pipx: false,
-        windows: { pythonManager: false, python313: false, pipx: false, aapDemo: true },
+        pipxManagedAapDemo: false,
+        cliCommand: configuredPath,
+        windows: {
+          python313: false, pipx: false, pipxManagedAapDemo: false, aapDemo: true,
+        },
         installGuidance: [],
       });
     expect(calls).toEqual([
-      { command: executable, args: ['install', '--help'] },
       { command: executable, args: ['-3.13', '--version'] },
-      { command: expect.stringMatching(/pymanager(?:\.exe)?$/i), args: ['install', '--help'] },
-      { command: executable, args: ['-3.13', '-m', 'pipx', '--version'] },
       { command: configuredPath, args: ['--version'] },
     ]);
   });
@@ -182,6 +208,11 @@ describe('inspectPythonCliReadiness', () => {
       },
       {
         command: executable,
+        args: [`--env=PATH=${directory}`, '--host', '/bin/sh', '-c', 'exec "$@"',
+          'aap-demo-host-command', 'pipx', 'runpip', 'aap-demo', 'show', 'aap-demo'],
+      },
+      {
+        command: executable,
         args: [`--env=PATH=${directory}`, '--host', 'sh', '-c',
           'command -v "$1" >/dev/null 2>&1', 'aap-demo-cli-check', 'aap-demo'],
       },
@@ -196,6 +227,7 @@ describe('inspectPythonCliReadiness', () => {
       {}, 'darwin', executor)).resolves.toEqual({
       aapDemo: false,
       pipx: false,
+      pipxManagedAapDemo: false,
       installGuidance: ['brew install pipx', 'pipx ensurepath'],
     });
   });

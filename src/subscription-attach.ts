@@ -5,6 +5,7 @@ export interface ControllerCredentials {
   url: string;
   username: string;
   password: string;
+  ca?: string;
 }
 
 export interface AttachRedHatSubscriptionOptions {
@@ -32,7 +33,7 @@ interface RedHatSubscription {
   valid_key?: boolean;
 }
 
-type JsonRequester = (
+export type JsonRequester = (
   controller: ControllerCredentials,
   method: 'GET' | 'POST',
   path: string,
@@ -89,6 +90,7 @@ export function requestControllerJson(
       {
         method,
         rejectUnauthorized: true,
+        ...(controller.ca ? { ca: controller.ca } : {}),
         headers: {
           Accept: 'application/json',
           Authorization: `Basic ${authorization}`,
@@ -130,20 +132,37 @@ export function requestControllerJson(
   });
 }
 
+export interface ControllerSubscriptionStatus {
+  licensed: boolean;
+  subscriptionName?: string;
+}
+
+export async function getControllerSubscriptionStatus(
+  controller: ControllerCredentials,
+  requestJson: JsonRequester = requestControllerJson,
+): Promise<ControllerSubscriptionStatus> {
+  const config = await requestJson(
+    controller,
+    'GET',
+    '/api/controller/v2/config/',
+  ) as ControllerConfig;
+  const subscriptionName = config.license_info?.subscription_name;
+  return {
+    licensed: isLicensed(config),
+    ...(subscriptionName ? { subscriptionName } : {}),
+  };
+}
+
 export async function attachRedHatSubscription({
   controller,
   subscription,
   requestJson = requestControllerJson,
 }: AttachRedHatSubscriptionOptions): Promise<AttachRedHatSubscriptionResult> {
-  const currentConfig = await requestJson(
-    controller,
-    'GET',
-    '/api/controller/v2/config/',
-  ) as ControllerConfig;
-  if (isLicensed(currentConfig)) {
+  const currentSubscription = await getControllerSubscriptionStatus(controller, requestJson);
+  if (currentSubscription.licensed) {
     return {
       status: 'already-attached',
-      subscriptionName: currentConfig.license_info?.subscription_name,
+      subscriptionName: currentSubscription.subscriptionName,
     };
   }
 

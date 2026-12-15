@@ -118,8 +118,8 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardHtml).toContain('id="check-python-cli"');
     expect(dashboardHtml).toContain('id="update-cli"');
     expect(dashboardHtml).toContain('Update aap-demo');
-    expect(dashboardHtml).toContain('id="update-extension"');
-    expect(dashboardHtml).toContain('Update extension');
+    expect(dashboardHtml).not.toContain('id="update-extension"');
+    expect(dashboardHtml).not.toContain('Update extension');
   });
 
   it('offers pull-secret setup beside extension updates when the secret is missing', () => {
@@ -195,8 +195,8 @@ describe('getAddonTogglePresentation', () => {
   });
 
   it('tells users to restart the source action if the extension host restarted', () => {
-    expect(dashboardSource).toContain('start the setup or update action again');
-    expect(dashboardSource).toContain("message.action === 'setup-extension' || message.action === 'update-extension'");
+    expect(dashboardSource).toContain('start setup again');
+    expect(dashboardSource).not.toContain('update-extension');
   });
 
   it('explains how to install OpenShift Local from the Podman Desktop catalog', () => {
@@ -224,11 +224,12 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardSource).toContain("prerequisites.crc.path ?? 'Managed by Podman Desktop'");
   });
 
-  it('handles update requests through the extension host', () => {
+  it('handles CLI updates through the extension host and removes the extension updater', () => {
     expect(extensionSource).toContain("message.type === 'update-cli'");
     expect(extensionSource).toContain("registerCommand('aap-demo.updateCli'");
-    expect(extensionSource).toContain("message.type === 'update-extension'");
-    expect(extensionSource).toContain("registerCommand('aap-demo.updateExtension'");
+    expect(extensionSource).not.toContain("message.type === 'update-extension'");
+    expect(extensionSource).not.toContain("registerCommand('aap-demo.updateExtension'");
+    expect(packageJson).not.toContain('aap-demo.updateExtension');
   });
 
   it('renders prerequisites before checking CLI status', () => {
@@ -348,12 +349,13 @@ describe('getAddonTogglePresentation', () => {
     expect(readme).toContain('portal operator (amd64 only)');
   });
 
-  it('documents the OCI-to-local extension setup and update workflow', () => {
+  it('documents OCI-to-local setup and manual local extension builds', () => {
     expect(readme).toContain('### Set up a local extension checkout from the OCI extension');
     expect(readme).toContain('Set up local extension updates');
     expect(readme).toContain('aap-demo.extensionInstallLocation');
     expect(readme).toContain('Extensions → Local Extensions');
-    expect(readme).toContain('Update extension');
+    expect(readme).toContain('npm run dev:local');
+    expect(readme).toContain('npm run dev:watch');
   });
 
   it('keeps the legacy CLI install location as a deprecated setting', () => {
@@ -437,18 +439,20 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardSource).toContain('pullSecretInput');
   });
 
-  it('prompts for missing subscription credentials before Windows deploys', () => {
-    expect(extensionSource).toContain('ensureWindowsSubscriptionCredentials');
-    expect(extensionSource).toContain("process.platform !== 'win32'");
-    expect(extensionSource).toContain('await ensureWindowsSubscriptionCredentials()');
+  it('checks the current AAP license before asking for Red Hat credentials', () => {
+    expect(extensionSource).toContain('getControllerSubscriptionStatus(controller)');
+    expect(extensionSource).toContain('if (currentSubscription.licensed)');
+    expect(extensionSource).toContain('if (!subscriptionCredentials)');
+    expect(extensionSource).toContain('if (!await offerSubscriptionCredentials())');
+    expect(extensionSource).not.toContain('ensureWindowsSubscriptionCredentials');
   });
 
-  it('prompts to replace saved Red Hat credentials when subscription attachment fails', () => {
+  it('does not request replacement credentials after an attachment error', () => {
     const attachFailureBlock = extensionSource.slice(
       extensionSource.indexOf("Red Hat subscription attachment failed"),
       extensionSource.indexOf("await extensionApi.window.showInformationMessage(completionMessage);"),
     );
 
-    expect(attachFailureBlock).toContain('await offerSubscriptionCredentials({ replaceExisting: true })');
+    expect(attachFailureBlock).not.toContain('offerSubscriptionCredentials');
   });
 });

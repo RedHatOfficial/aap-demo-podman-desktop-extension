@@ -123,9 +123,9 @@ After setup succeeds, remove the OCI extension from **Extensions → Installed**
 and add the reported checkout under **Extensions → Local Extensions**. This
 one-time switch is manual because Podman Desktop does not provide a supported
 API for an extension to replace itself. Once the local extension is running,
-use **Update extension** in the Status box to pull, reinstall dependencies, and
-rebuild it. Stop and start the local extension afterward so Podman Desktop loads
-the rebuilt backend and webview.
+pull source changes in the checkout with Git. Run `npm run dev:local` for a
+one-time build or `npm run dev:watch` while developing. Stop and start the local
+extension afterward so Podman Desktop loads the rebuilt backend and webview.
 
 The extension source checkout is independent of the packaged `aap-demo` CLI.
 `aap-demo.extensionInstallLocation` controls this development checkout.
@@ -145,8 +145,10 @@ then retry the install action.
 
 ## Updating
 
-Select **Update aap-demo** in the Status box to run `aap-demo update`, which
-updates the pipx-managed Python package.
+Select **Update aap-demo** in the Status box to run `pipx upgrade aap-demo`.
+The button is available when the default CLI is confirmed to belong to pipx;
+legacy checkout wrappers and custom `aap-demo.cliPath` executables are not
+used as package updaters.
 
 See the [release notes](RELEASE_NOTES.md) for recent changes and improvements.
 

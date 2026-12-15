@@ -24,6 +24,7 @@ export interface AapDemoSettings {
   skipCache?: boolean;
   memory?: number;
   pathValue?: string;
+  cliArgsPrefix?: string[];
 }
 
 export interface CommandExecutor {
@@ -81,6 +82,73 @@ export class AapDemoService {
     }
   }
 
+  async supportsAutoAttachSubscription(): Promise<boolean> {
+    try {
+      const options = this.withSettings({ timeout: 10_000 });
+      const host = this.resolveCliCommand(options.env);
+      const result = await this.executor.run(
+        host.command,
+        [...host.argsPrefix, 'deploy', '--help'],
+        options,
+      );
+      const help = cleanTerminalOutput(`${result.stdout}\n${result.stderr}`).replace(/\r\n/g, '\n');
+      return result.exitCode === 0 && /(?:^|\s)--auto-attach-subscription(?:\s|$)/m.test(help);
+    } catch {
+      return false;
+    }
+  }
+
+  async runDeployWithAutoAttachSubscription(options?: CommandRunnerOptions): Promise<CommandResult> {
+    // Keep aap-demo's configured trust.install_ca setting on Windows deploys so
+    // it refreshes the ingress CA file before the extension attaches a license.
+    const optionsWithSettings = this.withSettings(options, !this.isWindowsHost(), true);
+    const host = this.resolveCliCommand(optionsWithSettings.env);
+    return this.executor.run(
+      host.command,
+      [...host.argsPrefix, 'deploy', '--auto-attach-subscription'],
+      optionsWithSettings,
+    );
+  }
+
+  async saveRedHatSubscriptionLogin(
+    username: string,
+    password: string,
+    options?: CommandRunnerOptions,
+  ): Promise<CommandResult> {
+    const optionsWithSettings = this.withSettings({
+      ...options,
+      input: JSON.stringify({
+        subscriptions_username: username.trim(),
+        subscriptions_password: password,
+      }),
+    });
+    const host = this.resolveCliCommand(optionsWithSettings.env);
+    return this.executor.run(
+      host.command,
+      [...host.argsPrefix, 'config', 'secrets', 'set', 'redhat-subscription-login'],
+      optionsWithSettings,
+    );
+  }
+
+  async hasSavedRedHatSubscriptionLogin(): Promise<boolean> {
+    try {
+      const options = this.withSettings({ timeout: 10_000 });
+      const host = this.resolveCliCommand(options.env);
+      const result = await this.executor.run(
+        host.command,
+        [...host.argsPrefix, '--output', 'json', 'config', 'secrets', 'list'],
+        options,
+      );
+      if (result.exitCode !== 0) return false;
+      const entries: unknown = JSON.parse(result.stdout);
+      return Array.isArray(entries) && entries.some(entry => (
+        entry && typeof entry === 'object' && 'name' in entry && entry.name === 'redhat-subscription-login'
+      ));
+    } catch {
+      return false;
+    }
+  }
+
   async run(
     action: AapDemoAction,
     idleState?: boolean,
@@ -89,9 +157,10 @@ export class AapDemoService {
     const args = action === 'idle'
       ? ['idle', String(idleState ?? true)]
       : [action];
+    const windowsDeploy = this.isWindowsHost() && action === 'deploy';
     const optionsWithSettings = this.withSettings(
       options,
-      action !== 'trust-ca' && action !== 'repair',
+      !windowsDeploy && action !== 'trust-ca' && action !== 'repair',
       CACHE_BYPASS_ACTIONS.has(action),
     );
     const command = this.resolveCliCommand(optionsWithSettings?.env);
@@ -136,11 +205,21 @@ export class AapDemoService {
     );
   }
 
+  async listAvailableAddons(options?: CommandRunnerOptions): Promise<CommandResult> {
+    const optionsWithSettings = this.withSettings(options);
+    const command = this.resolveCliCommand(optionsWithSettings.env);
+    return this.executor.run(
+      command.command,
+      [...command.argsPrefix, 'enable', '--output', 'json'],
+      optionsWithSettings,
+    );
+  }
+
   private resolveCliCommand(env?: NodeJS.ProcessEnv): ReturnType<typeof resolveHostCommand> {
     const cliPath = this.cliPathResolver();
     const environment = this.settings.environment ?? process.env;
     if (!environment.FLATPAK_ID) {
-      return { command: cliPath, argsPrefix: [] };
+      return { command: cliPath, argsPrefix: this.settings.cliArgsPrefix ?? [] };
     }
 
     const command = resolveHostCommand(
@@ -157,12 +236,16 @@ export class AapDemoService {
     };
   }
 
+  private isWindowsHost(): boolean {
+    const environment = this.settings.environment ?? process.env;
+    return process.platform === 'win32' && !environment.FLATPAK_ID;
+  }
+
   private withFlatpakHostEnvironment(
     argsPrefix: string[],
     env: NodeJS.ProcessEnv = {},
   ): string[] {
     const hostEnvironmentKeys = [
-      'QUIET',
       'AAP_DEMO_TRUST_CA',
       'PYTHONIOENCODING',
       'PYTHONUTF8',
@@ -189,12 +272,14 @@ export class AapDemoService {
       ...(options?.env ?? process.env),
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
-      QUIET: 'true',
     };
-    // An explicit unset also survives the Windows shim's parent-environment merge.
     for (const key of Object.keys(configuredEnvironment)) {
-      if (key.toUpperCase() === 'PULL_SECRET_PATH') delete configuredEnvironment[key];
+      const normalizedKey = key.toUpperCase();
+      if (normalizedKey === 'PULL_SECRET_PATH' || normalizedKey === 'QUIET') {
+        delete configuredEnvironment[key];
+      }
     }
+    configuredEnvironment.QUIET = undefined;
     configuredEnvironment.PULL_SECRET_PATH = undefined;
     if (skipInteractiveTrustSetup) {
       configuredEnvironment.AAP_DEMO_TRUST_CA = 'false';

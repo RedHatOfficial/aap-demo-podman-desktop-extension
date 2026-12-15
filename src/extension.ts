@@ -34,23 +34,32 @@ import {
   getRuntimeInstallPlan,
   launchRuntimeInstall,
 } from './runtime-installer';
-import { PythonCliInstaller, refreshWindowsPythonCliPath } from './python-cli-installer';
+import {
+  PythonCliInstaller,
+  refreshWindowsPythonCliPath,
+  resolveWindowsPipxAapDemoPython,
+} from './python-cli-installer';
+import { pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
-import { parseStatusOutput } from './status-parser';
-import { formatStatusBarText } from './status-bar';
 import {
-  containsMissingSubscriptionWarning,
-  missingSubscriptionWarningMessage,
-} from './subscription-warning';
+  mergeAvailableAddons,
+  parseAvailableAddonsOutput,
+  parseStatusOutput,
+} from './status-parser';
+import { formatStatusBarText } from './status-bar';
+import { missingSubscriptionWarningMessage } from './subscription-warning';
 import {
   formatSubscriptionCredentials,
   hasUsableSubscriptionCredentials,
   parseSubscriptionCredentials,
 } from './subscription-credentials';
-import { attachRedHatSubscription } from './subscription-attach';
+import {
+  attachRedHatSubscription,
+  getControllerSubscriptionStatus,
+} from './subscription-attach';
 import { cleanTerminalOutput } from './terminal-output';
 
 type NavigationWithExtensionsCatalog = typeof extensionApi.navigation & {
@@ -134,6 +143,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     pathValue: process.platform === 'win32' ? await refreshWindowsPythonCliPath(runner, initialPath) : initialPath,
     skipCache: true,
   };
+  let windowsAapDemoPythonPath = process.platform === 'win32' && configuredCliPath === 'aap-demo'
+    ? await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env)
+    : undefined;
+  settings.cliArgsPrefix = windowsAapDemoPythonPath ? ['-m', 'aap_demo'] : undefined;
   const pullSecretFile = settings.pullSecretPath?.trim() || path.join(
     os.homedir(),
     '.aap-demo',
@@ -153,18 +166,23 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   };
   const resolveCliPath = (): string => process.env.FLATPAK_ID
     ? configuredCliPath
-    : resolveConfiguredExecutable(configuredCliPath, settings.pathValue);
+    : process.platform === 'win32' && configuredCliPath === 'aap-demo'
+      ? windowsAapDemoPythonPath ?? configuredCliPath
+      : resolveConfiguredExecutable(configuredCliPath, settings.pathValue);
   const cliPath = resolveCliPath();
   const service = new AapDemoService(runner, resolveCliPath, settings);
-  const cliAvailable = await canInvokeCli(
-    configuredCliPath,
-    settings.pathValue,
-    process.env,
-    process.platform,
-    runner,
-  );
+  let autoAttachSubscriptionSupported: boolean | undefined;
+  const supportsAutoAttachSubscription = async (): Promise<boolean> => {
+    autoAttachSubscriptionSupported ??= await service.supportsAutoAttachSubscription();
+    return autoAttachSubscriptionSupported;
+  };
+  const canInvokeConfiguredCli = async (): Promise<boolean> => process.platform === 'win32'
+    && configuredCliPath === 'aap-demo'
+    ? Boolean(windowsAapDemoPythonPath)
+    : canInvokeCli(configuredCliPath, settings.pathValue, process.env, process.platform, runner);
+  const cliAvailable = await canInvokeConfiguredCli();
   const cliVersion = cliAvailable
-    ? await detectCliVersion(runner, cliPath, settings.pathValue, process.env)
+    ? await detectCliVersion(runner, cliPath, settings.pathValue, process.env, settings.cliArgsPrefix)
     : 'unknown';
   let currentCliVersion = cliVersion;
   const cliTool = extensionApi.cli.createCliTool({
@@ -227,14 +245,14 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       void postDashboardMessage({ type: 'pull-secret-request' });
     });
   };
-  const offerSubscriptionCredentials = async (options: { replaceExisting?: boolean } = {}): Promise<boolean> => {
+  const offerSubscriptionCredentials = async (): Promise<boolean> => {
     const existingCredentials = await readHostFile(
       runner,
       subscriptionCredentialsFile,
       settings.pathValue,
       process.env,
     );
-    if (!options.replaceExisting && existingCredentials && hasUsableSubscriptionCredentials(existingCredentials)) {
+    if (existingCredentials && hasUsableSubscriptionCredentials(existingCredentials)) {
       const replace = await extensionApi.window.showWarningMessage(
         missingSubscriptionWarningMessage,
         'Replace credentials',
@@ -271,8 +289,17 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         process.env,
         formatSubscriptionCredentials(username, password),
       );
+      if (await supportsAutoAttachSubscription()) {
+        try {
+          await service.saveRedHatSubscriptionLogin(username, password);
+        } catch {
+          await extensionApi.window.showWarningMessage(
+            'Credentials were saved for this extension, but not in aap-demo’s OS credential store. Unlock the credential store and retry if you want the CLI to reuse them automatically.',
+          );
+        }
+      }
       await extensionApi.window.showInformationMessage(
-        'Red Hat subscription credentials saved securely. Deploy AAP will attach the subscription.',
+        'Red Hat subscription credentials saved securely. Attaching the subscription now.',
       );
       return true;
     } catch (error) {
@@ -281,36 +308,18 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return false;
     }
   };
-  const ensureWindowsSubscriptionCredentials = async (): Promise<boolean> => {
-    if (process.platform !== 'win32') return true;
-    const existingCredentials = await readHostFile(
-      runner,
-      subscriptionCredentialsFile,
-      settings.pathValue,
-      process.env,
-    );
-    if (existingCredentials && hasUsableSubscriptionCredentials(existingCredentials)) return true;
-
-    return offerSubscriptionCredentials();
-  };
   const attachWindowsSubscription = async (statusOutput?: string): Promise<string | undefined> => {
     if (process.platform !== 'win32') return undefined;
-    const savedCredentials = await readHostFile(
-      runner,
-      subscriptionCredentialsFile,
-      settings.pathValue,
-      process.env,
-    );
-    const subscriptionCredentials = savedCredentials
-      ? parseSubscriptionCredentials(savedCredentials)
-      : undefined;
-    if (!subscriptionCredentials) {
-      throw new Error('Red Hat subscription credentials are missing or incomplete.');
-    }
 
     let status = parseStatusOutput(statusOutput ?? '');
-    if (!status.routes[0] || !status.credentials[0]) {
-      status = parseStatusOutput((await service.run('status')).stdout);
+    if (!status.routes[0] || !status.credentials[0] || !status.ingressCaFile) {
+      const currentStatus = parseStatusOutput((await service.run('status')).stdout);
+      status = {
+        ...status,
+        routes: status.routes.length ? status.routes : currentStatus.routes,
+        credentials: status.credentials.length ? status.credentials : currentStatus.credentials,
+        ingressCaFile: status.ingressCaFile ?? currentStatus.ingressCaFile,
+      };
     }
     const controllerUrl = status.routes[0];
     const controllerCredentials = status.credentials.find(credential => credential.username === 'admin')
@@ -318,13 +327,54 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (!controllerUrl || !controllerCredentials) {
       throw new Error('AAP route or admin credentials were not found in aap-demo status output.');
     }
+    const ingressCa = status.ingressCaFile
+      ? await readHostFile(runner, status.ingressCaFile, settings.pathValue, process.env)
+      : undefined;
+    const controller = {
+      url: controllerUrl,
+      username: controllerCredentials.username,
+      password: controllerCredentials.password,
+      ...(ingressCa ? { ca: ingressCa } : {}),
+    };
+    const currentSubscription = await getControllerSubscriptionStatus(controller);
+    if (currentSubscription.licensed) {
+      const suffix = currentSubscription.subscriptionName ? ` (${currentSubscription.subscriptionName})` : '';
+      return `Red Hat subscription is already attached${suffix}.`;
+    }
+
+    let savedCredentials = await readHostFile(
+      runner,
+      subscriptionCredentialsFile,
+      settings.pathValue,
+      process.env,
+    );
+    let subscriptionCredentials = savedCredentials
+      ? parseSubscriptionCredentials(savedCredentials)
+      : undefined;
+    if (!subscriptionCredentials && await supportsAutoAttachSubscription()
+      && await service.hasSavedRedHatSubscriptionLogin()) {
+      return 'AAP has no attached subscription, but aap-demo has a saved Red Hat login. Check AAP Settings → Subscription to finish attaching one.';
+    }
+    if (!subscriptionCredentials) {
+      if (!await offerSubscriptionCredentials()) {
+        return 'Red Hat subscription attachment skipped because credentials were not saved.';
+      }
+      savedCredentials = await readHostFile(
+        runner,
+        subscriptionCredentialsFile,
+        settings.pathValue,
+        process.env,
+      );
+      subscriptionCredentials = savedCredentials
+        ? parseSubscriptionCredentials(savedCredentials)
+        : undefined;
+    }
+    if (!subscriptionCredentials) {
+      return 'Red Hat subscription attachment skipped because credentials were not saved.';
+    }
 
     const result = await attachRedHatSubscription({
-      controller: {
-        url: controllerUrl,
-        username: controllerCredentials.username,
-        password: controllerCredentials.password,
-      },
+      controller,
       subscription: subscriptionCredentials,
     });
     const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
@@ -350,7 +400,14 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       ...prerequisites,
       pythonCli,
       cli: pythonCli.aapDemo
-        ? { available: true, path: resolveCliPath(), version: currentCliVersion }
+        ? {
+          available: true,
+          ...(configuredCliPath === 'aap-demo' && pythonCli.pipxManagedAapDemo
+            ? { updateAvailable: true }
+            : {}),
+          path: resolveCliPath(),
+          version: currentCliVersion,
+        }
         : { available: false },
       ready: pythonCli.aapDemo && prerequisites.crc.available && prerequisites.pullSecret.exists
         && prerequisites.cpus.valid && prerequisites.memory.valid,
@@ -375,13 +432,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   let automaticCliRepairAttempted = false;
   const runAction = async (action: AapDemoAction, idleState?: boolean): Promise<void> => {
     const actionLabel = action === 'trust-ca' ? 'Fix SSL' : action;
-    if (!await canInvokeCli(
-      configuredCliPath,
-      settings.pathValue,
-      process.env,
-      process.platform,
-      runner,
-    )) {
+    if (!await canInvokeConfiguredCli()) {
       const pipxAvailable = action === 'status' && configuredCliPath === 'aap-demo' && process.env.FLATPAK_ID
         ? (await inspectPythonCliReadiness(
             configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
@@ -466,14 +517,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           return;
         }
       }
-      const subscriptionCredentialsReady = await ensureWindowsSubscriptionCredentials();
-      if (!subscriptionCredentialsReady) {
-        const message = 'Deployment canceled because Red Hat subscription credentials were not saved.';
-        await postDashboardMessage({ type: 'command-error', action, message });
-        await extensionApi.window.showWarningMessage(message);
-        await runAction('status');
-        return;
-      }
       if (!prerequisites.cpus.valid || !prerequisites.memory.valid) {
         const resourceDetails = [
           !prerequisites.cpus.valid
@@ -495,16 +538,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     }
 
     try {
-      let commandOutput = '';
-      let subscriptionWarningShown = false;
-      const inspectSubscriptionOutput = (chunk: string): void => {
-        if (action !== 'deploy' || subscriptionWarningShown) return;
-        commandOutput = `${commandOutput}${chunk}`.slice(-8_000);
-        if (containsMissingSubscriptionWarning(commandOutput)) {
-          subscriptionWarningShown = true;
-          void offerSubscriptionCredentials();
-        }
-      };
       let clusterState: Parameters<typeof shouldApplyCrcResourceSettings>[1] = 'unknown';
       if (action === 'deploy') {
         try {
@@ -522,23 +555,34 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           pathValue: settings.pathValue,
         });
       }
-      const result = await service.run(action, idleState, {
+      const commandOptions: CommandRunnerOptions = {
         onStdout: chunk => {
           console.log(`[aap-demo] ${chunk.trimEnd()}`);
-          inspectSubscriptionOutput(chunk);
           if (action !== 'status') {
             void postDashboardMessage({ type: 'command-output', stream: 'stdout', text: cleanTerminalOutput(chunk) });
           }
         },
         onStderr: chunk => {
           console.warn(`[aap-demo] ${chunk.trimEnd()}`);
-          inspectSubscriptionOutput(chunk);
           void postDashboardMessage({ type: 'command-output', stream: 'stderr', text: cleanTerminalOutput(chunk) });
         },
-      });
+      };
+      const result = action === 'deploy'
+        && process.platform === 'win32'
+        && await supportsAutoAttachSubscription()
+        ? await service.runDeployWithAutoAttachSubscription(commandOptions)
+        : await service.run(action, idleState, commandOptions);
 
       if (action === 'status') {
         const status = parseStatusOutput(result.stdout);
+        if (panel) {
+          try {
+            const availableAddons = parseAvailableAddonsOutput((await service.listAvailableAddons()).stdout);
+            if (availableAddons.length) status.addons = mergeAvailableAddons(availableAddons, status.addons);
+          } catch (error) {
+            console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
+          }
+        }
         if (status.toolVersion) currentCliVersion = status.toolVersion;
         statusBar.text = formatStatusBarText(status);
         statusBar.tooltip = `Open the AAP Demo dashboard (${status.cluster.state})`;
@@ -564,9 +608,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           const subscriptionMessage = await attachWindowsSubscription(result.stdout);
           if (subscriptionMessage) {
             completionMessage = `${completionMessage} ${subscriptionMessage}`;
+            const subscriptionSkipped = subscriptionMessage.includes('attachment skipped');
             await postDashboardMessage({
               type: 'command-output',
-              stream: 'stdout',
+              stream: subscriptionSkipped ? 'stderr' : 'stdout',
               text: `${subscriptionMessage}\n`,
             });
           }
@@ -578,7 +623,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             text: `Red Hat subscription attachment failed: ${message}\n`,
           });
           await extensionApi.window.showWarningMessage(`Red Hat subscription attachment failed: ${message}`);
-          await offerSubscriptionCredentials({ replaceExisting: true });
         }
       }
       await extensionApi.window.showInformationMessage(completionMessage);
@@ -596,20 +640,33 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   extensionContext.subscriptions.push({ dispose: () => clearInterval(statusPoll) });
   void runAction('status');
 
-  const installCliPackage = (options: CommandRunnerOptions) => {
+  const runCliPackageAction = (
+    action: 'install' | 'reinstall' | 'upgrade',
+    options: CommandRunnerOptions,
+    windows?: PythonCliToolState,
+  ) => {
+    if (process.platform === 'win32' && windows) {
+      const invocation = pipxActionCommand(windows, action);
+      const command = resolveExecutablePath(invocation.command, settings.pathValue) ?? invocation.command;
+      return runner.run(command, invocation.args, options);
+    }
     const host = resolveHostCommand('pipx', settings.pathValue, process.env);
     if (process.env.FLATPAK_ID && !host.argsPrefix.includes('--host')) {
       throw new Error('Cannot run pipx on the host because flatpak-spawn is unavailable.');
     }
     const argsPrefix = forwardHostEnvironment(host.argsPrefix, options.env ?? {}, ['PATH']);
-    return runner.run(host.command, [...argsPrefix, 'install', 'aap-demo'], options);
+    return runner.run(host.command, [...argsPrefix, action, 'aap-demo'], options);
   };
 
   const runCliMaintenance = async (mode: 'install' | 'update'): Promise<void> => {
     const action = mode === 'update' ? 'update-cli' : 'install-cli';
     const verb = mode === 'update' ? 'updated' : 'installed';
+    const streamEnvironment: NodeJS.ProcessEnv = { ...process.env, PATH: settings.pathValue };
+    for (const key of Object.keys(streamEnvironment)) {
+      if (key.toUpperCase() === 'QUIET') delete streamEnvironment[key];
+    }
     const streamOptions: CommandRunnerOptions = {
-      env: { ...process.env, PATH: settings.pathValue, QUIET: 'true' },
+      env: streamEnvironment,
       onStdout: (chunk: string) => {
         console.log(`[aap-demo ${mode}] ${chunk.trimEnd()}`);
         void postDashboardMessage({ type: 'command-output', stream: 'stdout', text: cleanTerminalOutput(chunk) });
@@ -620,9 +677,25 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       },
     };
     try {
-      const result = mode === 'install'
-        ? await installCliPackage(streamOptions)
-        : await service.run('update', undefined, streamOptions);
+      const readiness = await inspectPythonCliReadiness(
+        configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
+      );
+      let result;
+      if (mode === 'install') {
+        result = await runCliPackageAction(
+          readiness.pipxManagedAapDemo ? 'reinstall' : 'install',
+          streamOptions,
+          readiness.windows,
+        );
+      } else {
+        if (configuredCliPath !== 'aap-demo') {
+          throw new Error('The pipx updater is unavailable for a custom aap-demo.cliPath. Update that executable with its package manager.');
+        }
+        if (!readiness.pipxManagedAapDemo) {
+          throw new Error('The pipx-managed aap-demo package is not installed. Select Install aap-demo first.');
+        }
+        result = await runCliPackageAction('upgrade', streamOptions, readiness.windows);
+      }
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
       if (mode === 'install') await refreshPrerequisites();
       await extensionApi.window.showInformationMessage(`aap-demo ${verb}. Refreshing status.`);
@@ -638,18 +711,92 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     (command, args) => createPythonCliCommandProbe(settings.pathValue ?? '', process.env, process.platform, runner)(command, args),
     undefined,
     configuredCliPath,
+    process.platform === 'win32' && configuredCliPath === 'aap-demo'
+      ? async () => Boolean(await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env))
+      : undefined,
   );
   let pythonCliInstallMessage: DashboardPythonCliInstallMessage | undefined;
   let pythonCliInstallInProgress = false;
-  const runWindowsPythonCliInstall = async (checkAgain = false): Promise<void> => {
-    if (pythonCliInstallInProgress || (checkAgain && !pythonCliInstallMessage?.checkAgain)) return;
+  let pythonCliInstallCompletionFile: string | undefined;
+  const monitorWindowsPythonCliInstall = async (
+    completionFile: string,
+    stage: DashboardPythonCliInstallMessage['stage'],
+  ): Promise<void> => {
+    const startedAt = Date.now();
+    let outcome: string | undefined;
+    while (pythonCliInstallCompletionFile === completionFile && Date.now() - startedAt < 15 * 60_000) {
+      if (existsSync(completionFile)) {
+        try {
+          outcome = (await fs.readFile(completionFile, 'utf8')).replace(/^\uFEFF/, '').trim();
+        } catch {
+          // The installer may still be writing the marker.
+        }
+        if (outcome !== undefined) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    if (pythonCliInstallCompletionFile !== completionFile) return;
+    try {
+      await fs.rm(completionFile, { force: true });
+      settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
+      if (configuredCliPath === 'aap-demo') {
+        windowsAapDemoPythonPath = await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env);
+        settings.cliArgsPrefix = windowsAapDemoPythonPath ? ['-m', 'aap_demo'] : undefined;
+        if (windowsAapDemoPythonPath) {
+          currentCliVersion = await detectCliVersion(
+            runner, windowsAapDemoPythonPath, settings.pathValue ?? '', process.env, settings.cliArgsPrefix,
+          );
+          await configuration.update('cliVersion', currentCliVersion);
+        }
+      }
+      await refreshPrerequisites();
+      if (outcome === 'complete') {
+        const readiness = await inspectPythonCliReadiness(
+          configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
+        );
+        if (readiness.aapDemo) {
+          pythonCliInstallMessage = {
+            type: 'python-cli-install-complete', stage: 'aap-demo',
+            message: 'Python 3.13 and aap-demo are installed and ready.',
+          };
+          await postDashboardMessage(pythonCliInstallMessage);
+          await runAction('status');
+          return;
+        }
+        outcome = 'The commands finished, but the aap-demo CLI is not available on PATH yet.';
+      } else if (outcome?.startsWith('failed:')) {
+        outcome = outcome.slice('failed:'.length).trim();
+      } else if (!outcome) {
+        outcome = 'The installer did not report completion within 15 minutes. Check the PowerShell window, then retry Install aap-demo.';
+      }
+      pythonCliInstallMessage = {
+        type: 'python-cli-install-failed', stage,
+        message: `Setup did not finish: ${outcome}\n\nCompleted steps are kept. Select Install aap-demo to retry the remaining setup.`,
+      };
+      await postDashboardMessage(pythonCliInstallMessage);
+    } catch (error) {
+      const message = formatCommandError(error);
+      pythonCliInstallMessage = {
+        type: 'python-cli-install-failed', stage,
+        message: `Could not refresh the installed Python tools: ${message}. Select Install aap-demo to retry.`,
+      };
+      await postDashboardMessage(pythonCliInstallMessage);
+    } finally {
+      pythonCliInstallCompletionFile = undefined;
+    }
+  };
+  const runWindowsPythonCliInstall = async (): Promise<void> => {
+    if (pythonCliInstallInProgress || pythonCliInstallCompletionFile) return;
     pythonCliInstallInProgress = true;
     try {
       if (!panel) await extensionApi.commands.executeCommand('aap-demo.openDashboard');
-      if (checkAgain || !pythonCliInstallMessage?.checkAgain) {
-        settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
+      settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
+      if (configuredCliPath === 'aap-demo') {
+        windowsAapDemoPythonPath = await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env);
+        settings.cliArgsPrefix = windowsAapDemoPythonPath ? ['-m', 'aap_demo'] : undefined;
       }
-      const result = await pythonCliInstaller.run(checkAgain);
+      const result = await pythonCliInstaller.run();
       const messageTypes = {
         started: 'python-cli-install-progress',
         'needs-refresh': 'python-cli-install-needs-refresh',
@@ -660,12 +807,15 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         type: messageTypes[result.status],
         stage: result.stage,
         message: result.message,
-        checkAgain: result.status === 'started' || result.status === 'needs-refresh',
+        checkAgain: false,
       };
       await postDashboardMessage(pythonCliInstallMessage);
       if (result.status === 'complete') {
         await refreshPrerequisites();
         await runAction('status');
+      } else if (result.status === 'started' && result.completionFile) {
+        pythonCliInstallCompletionFile = result.completionFile;
+        void monitorWindowsPythonCliInstall(result.completionFile, result.stage);
       }
     } catch (error) {
       const message = formatCommandError(error);
@@ -697,7 +847,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   };
   const runUpdate = async (): Promise<void> => runCliMaintenance('update');
 
-  type ExtensionSourceOperation = 'setup-extension' | 'update-extension';
+  type ExtensionSourceOperation = 'setup-extension';
   let pendingExtensionSourceOperation: ExtensionSourceOperation | undefined;
   const sourceStreamOptions = (action: ExtensionSourceOperation) => ({
     onStdout: (chunk: string) => {
@@ -714,12 +864,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     action: ExtensionSourceOperation,
   ): Promise<void> => {
     try {
-      if (action === 'update-extension' && !localExtensionCheckout) {
-        throw new Error(
-          'This extension is not running from a local Git checkout. Add the cloned repository under Extensions → Local Extensions first.',
-        );
-      }
-      const checkoutPath = action === 'update-extension' ? extensionPath : extensionInstallLocation;
+      const checkoutPath = extensionInstallLocation;
       const sourceService = new ExtensionSourceService(runner, {
         checkoutPath,
         pathValue: settings.pathValue ?? '',
@@ -727,20 +872,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         gitMetadataExists: candidate => existsSync(path.join(candidate, '.git')),
       });
       const result = await sourceService.prepare(sourceStreamOptions(action));
-      if (action === 'setup-extension') {
-        pendingExtensionSourceOperation = undefined;
-        await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
-        await postDashboardMessage({ type: 'extension-setup-complete', path: checkoutPath });
-        await extensionApi.window.showInformationMessage(
-          'Local extension source is ready. Add it from Extensions → Local Extensions when you are ready to switch.',
-        );
-      } else {
-        pendingExtensionSourceOperation = undefined;
-        await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
-        await extensionApi.window.showInformationMessage(
-          'Extension updated from the local clone. Stop and start the local extension, then reopen the dashboard.',
-        );
-      }
+      pendingExtensionSourceOperation = undefined;
+      await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
+      await postDashboardMessage({ type: 'extension-setup-complete', path: checkoutPath });
+      await extensionApi.window.showInformationMessage(
+        'Local extension source is ready. Add it from Extensions → Local Extensions when you are ready to switch.',
+      );
     } catch (error) {
       if (error instanceof MissingRuntimeError) {
         pendingExtensionSourceOperation = action;
@@ -759,12 +896,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       pendingExtensionSourceOperation = undefined;
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action, message });
-      await extensionApi.window.showWarningMessage(`Extension ${action === 'setup-extension' ? 'setup' : 'update'} failed: ${message}`);
+      await extensionApi.window.showWarningMessage(`Extension setup failed: ${message}`);
     }
-  };
-
-  const runExtensionUpdate = async (): Promise<void> => {
-    await runExtensionSourceOperation('update-extension');
   };
 
   const runExtensionSetup = async (): Promise<void> => {
@@ -798,7 +931,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (!pendingExtensionSourceOperation) {
       await postDashboardMessage({
         type: 'runtime-install-unavailable',
-        message: 'There is no pending local extension setup or update. Start that action again after installing Node.js and npm.',
+        message: 'There is no pending local extension setup. Start setup again after installing Node.js and npm.',
       });
       return;
     }
@@ -810,13 +943,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     addon: string,
     llmProvider?: AoLlmProvider,
   ): Promise<void> => {
-    if (!await canInvokeCli(
-      configuredCliPath,
-      settings.pathValue,
-      process.env,
-      process.platform,
-      runner,
-    )) {
+    if (!await canInvokeConfiguredCli()) {
       const message = missingCliMessage(configuredCliPath);
       statusBar.text = 'AAP Demo: CLI missing';
       statusBar.tooltip = message;
@@ -939,8 +1066,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       initialized = true;
       await new Promise(resolve => setTimeout(resolve, 200));
       await postDashboardMessage({
-        type: 'extension-update-available',
-        available: localExtensionCheckout,
+        type: 'extension-setup-availability',
         setupAvailable: !localExtensionCheckout,
       });
       await refreshPrerequisites();
@@ -968,11 +1094,9 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         } else if (message.type === 'install-cli') {
           await runInstall();
         } else if (message.type === 'check-python-cli') {
-          if (process.platform === 'win32') await runWindowsPythonCliInstall(true);
+          if (process.platform === 'win32') await runWindowsPythonCliInstall();
         } else if (message.type === 'update-cli') {
           await runUpdate();
-        } else if (message.type === 'update-extension') {
-          await runExtensionUpdate();
         } else if (message.type === 'request-pull-secret') {
           const enteredPullSecret = await requestPullSecret();
           if (enteredPullSecret === undefined) {
@@ -1077,7 +1201,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     ),
     extensionApi.commands.registerCommand('aap-demo.installCli', () => runInstall()),
     extensionApi.commands.registerCommand('aap-demo.updateCli', () => runUpdate()),
-    extensionApi.commands.registerCommand('aap-demo.updateExtension', () => runExtensionUpdate()),
   );
 
   await checkCrc(crcPath);

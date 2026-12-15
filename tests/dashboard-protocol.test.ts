@@ -45,8 +45,8 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'update-cli' })).toBe(true);
   });
 
-  it('accepts a local extension update request from the dashboard', () => {
-    expect(isDashboardMessage({ type: 'update-extension' })).toBe(true);
+  it('rejects the removed local extension update request', () => {
+    expect(isDashboardMessage({ type: 'update-extension' })).toBe(false);
   });
 
   it('accepts local extension setup and runtime recovery requests', () => {

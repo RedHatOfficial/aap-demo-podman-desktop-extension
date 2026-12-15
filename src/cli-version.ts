@@ -13,13 +13,15 @@ export async function detectCliVersion(
   cliPath: string,
   pathValue = process.env.PATH ?? '',
   environment: NodeJS.ProcessEnv = process.env,
+  cliArgsPrefix: readonly string[] = [],
 ): Promise<string> {
   const command = environment.FLATPAK_ID
     ? resolveHostCommand(cliPath, pathValue, environment)
     : { command: cliPath, argsPrefix: [] };
-  const argsPrefix = environment.FLATPAK_ID && !path.isAbsolute(cliPath)
+  const hostArgsPrefix = environment.FLATPAK_ID && !path.isAbsolute(cliPath)
     ? forwardHostEnvironment(command.argsPrefix, { PATH: pathValue }, ['PATH'])
     : command.argsPrefix;
+  const argsPrefix = [...hostArgsPrefix, ...cliArgsPrefix];
   for (const arg of ['--version', 'version']) {
     try {
       const result = await executor.run(command.command, [...argsPrefix, arg]);

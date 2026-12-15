@@ -2,10 +2,9 @@
 
 The AAP Demo extension installs the pure-Python `aap-demo` CLI with pipx. In
 Podman Desktop, choose **Install aap-demo** in the dashboard's **Status** box.
-If Python 3.13 or pipx is missing, the extension opens a PowerShell setup stage
-for the missing prerequisite. Finish the displayed command, follow any prompt
-to open a fresh PowerShell session, then select **Check again**. When the
-prerequisites are ready, the extension installs `aap-demo` with pipx.
+The extension opens one visible PowerShell session to install Python 3.13,
+pipx, and `aap-demo` as needed. Leave the window open while setup runs. The
+dashboard refreshes automatically when it finishes.
 
 You can also prepare the same tools manually with the steps below.
 
@@ -19,30 +18,20 @@ local cluster setup will not run there. See the
 
 ## Install Python 3.13
 
-Install the Python install manager from PowerShell:
+Install the Python 3.13 runtime directly from WinGet:
 
 ```powershell
-winget install 9NQ7512CXL7T -e
+winget install --id Python.Python.3.13 --exact --source winget --interactive
 ```
 
-Close PowerShell and open a new session so the manager is available. Install
-Python 3.13 and check it:
+Check that Python 3.13 is available:
 
 ```powershell
-py install 3.13
 py -3.13 --version
 ```
 
 Python 3.13 satisfies the `aap-demo` project's Python 3.9+ requirement and
 pipx's current Python 3.11+ requirement.
-
-If `py` is already occupied by the legacy Python launcher, use the unambiguous
-`pymanager` command instead:
-
-```powershell
-pymanager install 3.13
-pymanager exec -V:3.13 --version
-```
 
 ## Install pipx and aap-demo
 
@@ -51,13 +40,6 @@ Bootstrap pipx with Python 3.13 and add its application directory to PATH:
 ```powershell
 py -3.13 -m pip install --user pipx
 py -3.13 -m pipx ensurepath
-```
-
-If you used `pymanager` above, run these equivalent commands:
-
-```powershell
-pymanager exec -V:3.13 -m pip install --user pipx
-pymanager exec -V:3.13 -m pipx ensurepath
 ```
 
 Close PowerShell and open a fresh session so it picks up the PATH change. Then
@@ -120,6 +102,19 @@ aap-demo status
 The `status` output includes the address and administrator password to use in
 your browser. For the full deployment flow, see the upstream
 [first deploy guide](https://github.com/RedHatOfficial/aap-demo/blob/main/docs/guides/first-deploy.md).
+
+## Troubleshooting Smart App Control
+
+On Windows, pipx creates an `aap-demo.exe` console launcher. Smart App Control
+may block that generated unsigned launcher. The extension invokes the package
+through the Python interpreter in pipx's environment instead. For a manual
+PowerShell command, use:
+
+```powershell
+$pipxVenvs = py -3.13 -m pipx environment --value PIPX_LOCAL_VENVS
+$aapDemoPython = Join-Path $pipxVenvs 'aap-demo\Scripts\python.exe'
+& $aapDemoPython -m aap_demo status
+```
 
 ## Troubleshooting SSL trust
 

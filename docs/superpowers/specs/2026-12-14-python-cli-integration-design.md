@@ -13,8 +13,10 @@ Windows.
 The extension currently clones the `aap-demo` source repository and runs its
 platform installer. Windows uses the upstream PowerShell installer, with Git
 and Bash still involved in the legacy CLI path. The upstream Python project
-publishes the `aap-demo` package, declares Python `>=3.9`, and provides
-`aap-demo update` to upgrade the pipx installation. The extension already has
+publishes the `aap-demo` package and declares Python `>=3.9`. An installed
+legacy checkout wrapper may still respond to version checks while routing its
+`update` command to `git pull`, so the extension must update the package through
+pipx directly. The extension already has
 CLI discovery, a dashboard install/update flow, configured `aap-demo.cliPath`,
 and platform-aware host command execution.
 
@@ -42,7 +44,11 @@ commands can proceed independently while the upstream issue is open.
 The Python CLI is the supported installation contract for this work:
 
 - Install the released CLI with `pipx install aap-demo`.
-- Update it with `aap-demo update`, which delegates to `pipx upgrade aap-demo`.
+- Update it with `pipx upgrade aap-demo`; do not invoke an executable's
+  `update` command from the extension.
+- Offer Update only when readiness confirms the default CLI belongs to pipx.
+  A legacy wrapper alone follows the install flow, and a custom `cliPath` does
+  not expose the extension's package updater.
 - Keep the extension's configured `aap-demo.cliPath` setting supported.
 - Do not remove an existing source checkout or relocate a user's CLI data.
 - Deprecate the extension's `aap-demo.installLocation` source-checkout setting
@@ -51,31 +57,29 @@ The Python CLI is the supported installation contract for this work:
 ## Windows installation flow
 
 The extension should actively install missing Python, pipx, and `aap-demo`
-prerequisites after the user selects **Install aap-demo**. Run installation
-commands in a visible PowerShell terminal so users can see progress and answer
-WinGet or installer prompts. Do not install silently or elevate privileges.
+prerequisites after the user selects **Install aap-demo**. Run all missing
+installation commands in one visible PowerShell session so users can see
+progress and answer WinGet or installer prompts. Do not install silently or
+elevate privileges. Refresh the dashboard automatically after the session
+reports completion.
 
 1. Check the host prerequisites separately. Python can be installed on Windows
    Home, but OpenShift Local/CRC requires a fully updated Windows 11 edition
    other than Home and must be installed on the local `C:` drive.
-2. If the Python install manager is missing, open a visible PowerShell terminal
-   and run:
+2. If Python 3.13 is missing, open a visible PowerShell terminal and install
+   the runtime directly with WinGet:
 
    ```powershell
-   winget install 9NQ7512CXL7T -e
+   winget install --id Python.Python.3.13 --exact --source winget --interactive
    ```
 
-   The user closes and reopens PowerShell before continuing so the `py`
-   launcher is available. The extension provides **Check again** between
-   stages and proceeds only after a fresh prerequisite check succeeds.
-3. If Python 3.13 is missing, install it and verify the interpreter:
+   Refresh PowerShell's PATH and verify the interpreter before continuing:
 
    ```powershell
-   py install 3.13
    py -3.13 --version
    ```
 
-4. If pipx is missing, bootstrap it and add its application directory to the
+3. If pipx is missing, bootstrap it and add its application directory to the
    user's PATH:
 
    ```powershell
@@ -83,15 +87,19 @@ WinGet or installer prompts. Do not install silently or elevate privileges.
    py -3.13 -m pipx ensurepath
    ```
 
-   Start a fresh PowerShell process before any command that depends on the PATH
-   update. The extension should also resolve the configured pipx app directory
-   directly so its own older PATH does not prevent CLI discovery.
-5. If the package is missing, install and verify the CLI:
+   Refresh PowerShell's PATH before any command that depends on the PATH update.
+4. If the package is missing, install it through pipx:
 
    ```powershell
    pipx install aap-demo
-   aap-demo version
    ```
+
+The terminal writes a completion result for the extension. Recheck the Python
+runtime and pipx-managed CLI before reporting success; surface command failures
+and let the user retry, skipping prerequisites that completed successfully.
+On Windows, invoke pipx through `py -3.13 -m pipx` and run the aap-demo package
+through the pipx venv's signed `python.exe -m aap_demo` entry point instead of
+executing generated `.exe` shims that Smart App Control may block.
 
    The extension must account for the host process having a stale PATH after
    installation: discover the pipx app directory and include it in child
@@ -112,10 +120,11 @@ above is the dedicated extension-run installation path described by this
 design.
 
 After installation, use the configured CLI executable for normal dashboard
-actions. The **Update aap-demo** action invokes the CLI's `update` command so
-the Python package owns its upgrade behavior. A configured custom executable
-that is not a pipx installation should show the CLI's actionable error rather
-than having the extension clone or rewrite a separate checkout.
+actions. The **Update aap-demo** action invokes `pipx upgrade aap-demo` through
+the native host or Flatpak host bridge. It never invokes the executable's
+`update` command, which could still perform a Git pull for a legacy wrapper.
+Hide the action until the default executable is verified as pipx-managed; for
+a custom executable, report that its package manager must perform updates.
 
 Preserve the existing data directory and settings mappings for pull-secret,
 CRC resources, AO credentials, and configured CLI path. Keep Linux, macOS,
@@ -142,12 +151,11 @@ independently from Python setup.
 
 ## Failure behavior
 
-- If WinGet is unavailable, show the manual Python install-manager and Python
-  instructions. If an install command fails or is declined, report the failed
-  stage and leave it available for retry.
-- If a stage changes PATH, explain that a fresh PowerShell session is required
-  and provide **Check again**; do not claim the runtime is available until a
-  fresh check succeeds.
+- If WinGet is unavailable, show the manual Python 3.13 install instructions.
+  If an install command fails or is declined, report the failure and leave it
+  available for retry.
+- After commands change PATH, refresh it in the running PowerShell process.
+  Do not claim setup succeeded until the extension rechecks the runtime and CLI.
 - If Python, pipx, or the CLI is missing or too old, identify the missing
   prerequisite and give the exact next command.
 - If the CLI command resolves to a legacy or custom installation that cannot
@@ -158,17 +166,17 @@ independently from Python setup.
 
 ## Acceptance criteria
 
-1. A clean Windows profile can use the extension's visible install flow to
-   install Python 3.13, pipx, and the published `aap-demo` package without
-   Git Bash. The user only needs to respond to installer prompts and refresh
-   the PowerShell session at the documented checkpoints.
+1. A clean Windows profile can use one visible PowerShell session to install
+   Python 3.13, pipx, and the published `aap-demo` package without Git Bash.
+   The user only needs to respond to installer prompts.
 2. A profile with Python 3.13 and pipx already present can install the CLI
    without repeating completed setup stages.
 3. The extension discovers the pipx-installed command after a PATH change or
    gives a precise restart instruction; lifecycle commands and add-ons use the
    Python CLI correctly.
-4. The extension's update action calls `aap-demo update` and reports success or
-   the CLI's actionable failure.
+4. The extension's update action runs `pipx upgrade aap-demo` only for a
+   verified pipx-managed default install, including through the Flatpak host
+   bridge. It never runs the executable's `update` command.
 5. Existing CLI data, pull-secret, credentials, configured `cliPath`, and
    unrelated source checkout files are preserved.
 6. Linux, macOS, and Flatpak execution remain supported with platform-specific

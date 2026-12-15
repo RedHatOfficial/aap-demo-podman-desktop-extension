@@ -32,7 +32,7 @@ describe('applyCrcResourceSettings', () => {
       cpus: 8,
       memory: 24_576,
       pathValue: '/usr/local/bin:/usr/bin',
-      environment: {},
+      environment: { QUIET: 'true' },
     });
 
     expect(executor.calls.map(call => call.args)).toEqual([
@@ -41,8 +41,8 @@ describe('applyCrcResourceSettings', () => {
     ]);
     expect(executor.calls[0]?.options?.env).toMatchObject({
       PATH: '/usr/local/bin:/usr/bin',
-      QUIET: 'true',
     });
+    expect(executor.calls[0]?.options?.env?.QUIET).toBeUndefined();
   });
 
   linuxIt('forwards the augmented PATH through the Flatpak host bridge', async () => {

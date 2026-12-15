@@ -12,6 +12,7 @@ export interface AapDemoStatus {
     name?: string;
   };
   kubeconfig?: string;
+  ingressCaFile?: string;
   ingressCaTrust?: IngressCaTrustState;
   routes: string[];
   credentials: Array<{
@@ -24,6 +25,39 @@ export interface AapDemoStatus {
     state: 'enabled' | 'disabled' | 'unknown';
     url?: string;
   }>;
+}
+
+export function parseAvailableAddonsOutput(output: string): string[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+
+  const names = value.filter((name): name is string => (
+    typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(name)
+  ));
+  return [...new Set(names)];
+}
+
+export function mergeAvailableAddons(
+  availableNames: string[],
+  reportedAddons: AapDemoStatus['addons'],
+): AapDemoStatus['addons'] {
+  const reportedByName = new Map(reportedAddons.map(addon => [addon.name, addon]));
+  const seen = new Set<string>();
+  return availableNames.flatMap(name => {
+    if (seen.has(name)) return [];
+    seen.add(name);
+    const reported = reportedByName.get(name);
+    return [{
+      name,
+      state: reported?.state ?? 'disabled',
+      ...(reported?.url ? { url: reported.url } : {}),
+    }];
+  });
 }
 
 function parseCluster(value: string): AapDemoStatus['cluster'] {
@@ -83,6 +117,14 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     }
 
     if (section === 'tls') {
+      const ingressCaFile = trimmed.match(/^Ingress CA file:\s*(.+)$/i);
+      if (ingressCaFile) {
+        const value = ingressCaFile[1].trim();
+        if (!/^(?:not (?:configured|available|found|saved)|none|n\/a)$/i.test(value)) {
+          status.ingressCaFile = value;
+        }
+        continue;
+      }
       const trust = trimmed.match(/^(System|Browser) trust:\s*(.+)$/i);
       if (trust) {
         const value = trust[2].trim().toLowerCase();

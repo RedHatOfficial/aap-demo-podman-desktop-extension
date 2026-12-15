@@ -142,13 +142,12 @@ defaults to enabled and can be disabled with
 `aap-demo.openDashboardOnStartup = false`.
 
 For development with the custom OCI image, the dashboard can prepare the
-extension's local Git checkout and provide **Update extension** for local
-builds. This is a temporary developer workflow, not part of the eventual
-catalog-distributed user experience. When the extension is published through
-the Podman Desktop catalog, retire this OCI-to-local setup/update workflow in
-favor of catalog distribution and updates.
+extension's local Git checkout. This is a temporary developer workflow, not
+part of the eventual catalog-distributed user experience. When the extension
+is published through the Podman Desktop catalog, retire this OCI-to-local setup
+workflow in favor of catalog distribution and updates.
 
-Preparing or updating the local extension requires Git and Node.js 24 or newer
+Preparing the local extension requires Git and Node.js 24 or newer
 with npm. When Node.js/npm are missing, the dashboard explains the requirement
 and offers a package-manager install for RHEL derivatives (DNF), macOS
 (Homebrew), or Windows (WinGet). The action opens a visible terminal for the
@@ -158,8 +157,8 @@ by the package manager in that terminal. The extension re-checks the runtime
 after the user returns. If the package manager is unavailable or the installed
 version does not meet the requirement (for example, if a RHEL repository only
 offers an older Node.js), it gives manual next steps. If Podman Desktop must be
-restarted before retrying, the user starts setup/update again; the source
-checkout is preserved and the runtime retry is not persisted across restarts.
+restarted before retrying, the user starts setup again; the source checkout is
+preserved and the runtime retry is not persisted across restarts.
 
 From the custom OCI extension, **Set up local extension updates** clones the
 extension repository into `aap-demo.extensionInstallLocation`, defaulting to
@@ -168,19 +167,19 @@ build. It refuses to overwrite a non-Git directory and only updates a checkout
 whose origin is the official extension repository. The user then manually
 removes the custom OCI extension and adds the checkout under **Extensions →
 Local Extensions**. The action does not replace the OCI extension. Once
-running locally, **Update extension** updates that same source checkout; the
-CLI repository remains independently managed through `aap-demo.installLocation`.
+running locally, developers pull source changes with Git and build with
+`npm run dev:local` or `npm run dev:watch`; the CLI repository remains
+independently managed through `aap-demo.installLocation`.
 
-The local build runs `git pull --ff-only`, `npm ci`, and the production build;
-the user then stops and starts the local extension to load the rebuilt files.
-The local updater is hidden for OCI-installed extensions. Disabling and
-re-enabling an OCI extension only restarts the installed image. During
-development, updating a Quay image therefore requires uninstalling the
-installed extension and reinstalling the desired image tag from
-**Extensions → Install custom...**. Commit-specific or version-specific tags
-are preferred for repeatable testing.
+For later source changes, pull from Git and use `npm run dev:local` for a
+one-time build or `npm run dev:watch` while developing. Stop and start the
+local extension to load rebuilt files. Disabling and re-enabling an OCI
+extension only restarts the installed image. During development, updating a
+Quay image therefore requires uninstalling the installed extension and
+reinstalling the desired image tag from **Extensions → Install custom...**.
+Commit-specific or version-specific tags are preferred for repeatable testing.
 
-This source setup/update bridge is temporary and developer-only. It should be
+This source setup bridge is temporary and developer-only. It should be
 retired when catalog distribution becomes the supported installation path;
 catalog users should not be asked to clone or build the source repository.
 

@@ -11,6 +11,7 @@ import {
 import { acquireDesktopApi, type DesktopApi } from './desktop-api';
 import { getAddonTogglePresentation, renderableAddons } from './addon-ui';
 import { handleCliMissing, renderCliActions, renderPythonCliInstall } from './cli-ui';
+import { CommandOutputVisibility } from './command-output';
 import { copyText } from './clipboard';
 import { shouldShowFixSsl } from './ssl-ui';
 
@@ -28,9 +29,8 @@ interface DashboardPrerequisitesMessage {
 }
 
 interface DashboardExtensionMessage {
-  type: 'extension-update-available';
-  available: boolean;
-  setupAvailable?: boolean;
+  type: 'extension-setup-availability';
+  setupAvailable: boolean;
 }
 
 interface DashboardRuntimeRequiredMessage {
@@ -97,6 +97,9 @@ const desktopApi = acquireDesktopApi(
   typeof acquirePodmanDesktopApi === 'function' ? acquirePodmanDesktopApi : undefined,
 );
 const output = document.querySelector<HTMLPreElement>('#output');
+const outputVisibility = new CommandOutputVisibility(
+  document.querySelector<HTMLDetailsElement>('#command-output-panel'),
+);
 const statusSummary = document.querySelector<HTMLParagraphElement>('#status-summary');
 const statusState = document.querySelector<HTMLSpanElement>('#status-state');
 const statusDot = document.querySelector<HTMLSpanElement>('#status-dot');
@@ -112,7 +115,6 @@ const installCli = document.querySelector<HTMLButtonElement>('#install-cli');
 const updateCli = document.querySelector<HTMLButtonElement>('#update-cli');
 const checkPythonCli = document.querySelector<HTMLButtonElement>('#check-python-cli');
 const setupExtension = document.querySelector<HTMLButtonElement>('#setup-extension');
-const updateExtension = document.querySelector<HTMLButtonElement>('#update-extension');
 const pullSecretSetup = document.querySelector<HTMLButtonElement>('#pull-secret-setup');
 const runtimeHelp = document.querySelector<HTMLDivElement>('#extension-runtime-help');
 const runtimeMessage = document.querySelector<HTMLParagraphElement>('#extension-runtime-message');
@@ -199,23 +201,34 @@ function appendLinkedOutput(text: string): void {
 }
 
 function writeOutput(text: string): void {
+  outputVisibility.reveal();
   if (!output) return;
   output.replaceChildren();
   appendLinkedOutput(text || 'No command output.');
 }
 
 function appendOutput(text: string): void {
+  outputVisibility.reveal();
   if (!output) return;
   if (output.textContent === 'Ready.') output.replaceChildren();
   appendLinkedOutput(text);
   if (output) output.scrollTop = output.scrollHeight;
 }
 
+function isCommandRequest(message: unknown): boolean {
+  if (typeof message !== 'object' || message === null) return false;
+  const candidate = message as { type?: unknown; action?: unknown };
+  return candidate.type === 'addon'
+    || (candidate.type === 'run' && candidate.action !== 'status');
+}
+
 function postToHost(message: unknown): void {
+  if (isCommandRequest(message)) outputVisibility.beginCommand();
   if (!desktopApi) {
     const messageText = 'The Podman Desktop host bridge is unavailable. Open this dashboard from the installed extension.';
     if (statusSummary) statusSummary.textContent = messageText;
     writeOutput(messageText);
+    outputVisibility.finishCommand();
     if (statusDot) statusDot.className = 'status-dot error';
     return;
   }
@@ -566,7 +579,11 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
     pythonCliInstall = undefined;
   }
   if (!pythonCliInstall && !pythonCliCheckInProgress) {
-    renderCliActions({ installCli, updateCli }, prerequisites.cli.available);
+    renderCliActions(
+      { installCli, updateCli },
+      prerequisites.cli.available,
+      prerequisites.cli.updateAvailable ?? false,
+    );
   }
   if (pullSecretSetup) {
     pullSecretSetup.hidden = prerequisites.pullSecret.exists;
@@ -614,12 +631,6 @@ setupExtension?.addEventListener('click', () => {
   postToHost({ type: 'setup-extension' });
 });
 
-updateExtension?.addEventListener('click', () => {
-  if (statusSummary) statusSummary.textContent = 'Updating extension from the local clone...';
-  updateExtension.disabled = true;
-  postToHost({ type: 'update-extension' });
-});
-
 pullSecretSetup?.addEventListener('click', () => {
   pullSecretSetup.disabled = true;
   postToHost({ type: 'request-pull-secret' });
@@ -653,7 +664,10 @@ window.addEventListener('message', event => {
     pythonCliCheckInProgress = false;
     pythonCliInstall = unwrappedMessage.type === 'python-cli-install-complete' ? undefined : unwrappedMessage;
     renderPythonCliInstall({ statusSummary, installCli, updateCli, checkPythonCli }, unwrappedMessage);
-    if (unwrappedMessage.type === 'python-cli-install-failed') writeOutput(unwrappedMessage.message);
+    if (unwrappedMessage.type === 'python-cli-install-failed') {
+      writeOutput(unwrappedMessage.message);
+      outputVisibility.finishCommand();
+    }
     return;
   }
   const message = unwrappedMessage as DashboardStatusMessage | DashboardPrerequisitesMessage | DashboardExtensionMessage | DashboardRuntimeRequiredMessage | DashboardRuntimeInstallUnavailableMessage | DashboardRuntimeTerminalOpenedMessage | DashboardTrustCaTerminalOpenedMessage | DashboardExtensionSetupCompleteMessage | DashboardPahTokenRequestMessage | DashboardPullSecretRequestMessage | DashboardDeployPrerequisitesMessage | DashboardCommandMessage | DashboardCliMessage;
@@ -677,6 +691,7 @@ window.addEventListener('message', event => {
       writeOutput,
       Boolean(pythonCliInstall) || pythonCliCheckInProgress,
     );
+    outputVisibility.finishCommand();
     return;
   }
   if (message.type === 'prerequisites') {
@@ -687,8 +702,7 @@ window.addEventListener('message', event => {
     renderStatus(message.status, message.supportsTrustCa);
     return;
   }
-  if (message.type === 'extension-update-available') {
-    if (updateExtension) updateExtension.hidden = !message.available;
+  if (message.type === 'extension-setup-availability') {
     if (setupExtension) setupExtension.hidden = !message.setupAvailable;
     return;
   }
@@ -697,9 +711,9 @@ window.addEventListener('message', event => {
     if (runtimeMessage) {
       const managerInstruction = message.installAvailable
           ? message.reason === 'outdated'
-            ? ` Select Install with ${message.packageManager} to try updating the runtime. If it still provides a Node.js version below 24, use the manual installation instructions and choose Check again. If you restart Podman Desktop first, start the setup or update action again afterward.`
+            ? ` Select Install with ${message.packageManager} to try updating the runtime. If it still provides a Node.js version below 24, use the manual installation instructions and choose Check again. If you restart Podman Desktop first, start setup again afterward.`
             : ` This local extension requires Node.js 24 or newer and npm. Select Install with ${message.packageManager} to continue.`
-          : ' This local extension requires Node.js 24 or newer and npm. Install them and choose Check again. If you restart Podman Desktop first, start the setup or update action again afterward.';
+          : ' This local extension requires Node.js 24 or newer and npm. Install them and choose Check again. If you restart Podman Desktop first, start setup again afterward.';
       runtimeMessage.textContent = `${message.message}${managerInstruction}`;
     }
     if (installRuntime) {
@@ -737,7 +751,7 @@ window.addEventListener('message', event => {
   if (message.type === 'runtime-terminal-opened') {
     if (runtimeHelp) runtimeHelp.hidden = false;
     if (runtimeMessage) {
-      runtimeMessage.textContent = `A terminal opened for ${message.packageManager}. Complete the install there, then return and choose Check again. If the runtime is still not detected after restarting Podman Desktop, start the setup or update action again.`;
+      runtimeMessage.textContent = `A terminal opened for ${message.packageManager}. Complete the install there, then return and choose Check again. If the runtime is still not detected after restarting Podman Desktop, start setup again.`;
     }
     if (installRuntime) installRuntime.disabled = true;
     if (checkRuntime) {
@@ -748,6 +762,7 @@ window.addEventListener('message', event => {
   }
   if (message.type === 'trust-ca-terminal-opened') {
     writeOutput(message.message ?? 'A terminal opened for Fix SSL. Approve the macOS prompt there.');
+    outputVisibility.finishCommand();
     if (statusSummary) statusSummary.textContent = 'Fix SSL is waiting for approval in Terminal.';
     return;
   }
@@ -757,6 +772,7 @@ window.addEventListener('message', event => {
     writeOutput(
       `Local extension source is ready at ${message.path}.\n\nTo switch: in Podman Desktop open Extensions → Installed, remove the custom OCI extension, then open Extensions → Local Extensions and add this checkout. This does not remove the OCI extension automatically.`,
     );
+    outputVisibility.finishCommand();
     if (statusSummary) statusSummary.textContent = 'Local extension source is ready; finish the one-time switch in Podman Desktop.';
     return;
   }
@@ -774,10 +790,7 @@ window.addEventListener('message', event => {
       if (installCli) installCli.disabled = false;
     }
     if (message.action === 'update-cli' && updateCli) updateCli.disabled = false;
-    if (message.action === 'update-extension' && updateExtension) {
-      updateExtension.disabled = false;
-      if (runtimeHelp) runtimeHelp.hidden = true;
-    }
+    outputVisibility.finishCommand();
     return;
   }
   if (message.type === 'command-error') {
@@ -789,9 +802,8 @@ window.addEventListener('message', event => {
     }
     if (message.action === 'status' && fixSslButton) fixSslButton.hidden = true;
     if (message.action === 'update-cli' && updateCli) updateCli.disabled = false;
-    if (message.action === 'setup-extension' || message.action === 'update-extension') {
+    if (message.action === 'setup-extension') {
       if (setupExtension) setupExtension.disabled = false;
-      if (updateExtension) updateExtension.disabled = false;
       if (runtimeHelp) runtimeHelp.hidden = true;
     }
     if (message.addon === 'ao') {
@@ -802,6 +814,7 @@ window.addEventListener('message', event => {
       const actionLabel = message.action === 'trust-ca' ? 'Fix SSL' : formatState(message.action ?? 'command');
       statusSummary.textContent = `${actionLabel} failed. See command output for recovery steps.`;
     }
+    outputVisibility.finishCommand();
   }
 });
 

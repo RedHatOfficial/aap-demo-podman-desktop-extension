@@ -1,12 +1,16 @@
 import type { CommandExecutor } from './aap-demo-service';
 import { resolveExecutablePath } from './executable-path';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
+import { resolveWindowsPipxAapDemoPython } from './python-cli-installer';
 import { inspectWindowsPythonCliTools, pipxInstallGuidance, type CommandProbe, type PythonCliToolState } from './python-cli-setup';
 
 export interface PythonCliReadiness {
   aapDemo: boolean;
   pipx: boolean;
+  pipxManagedAapDemo: boolean;
   windows?: PythonCliToolState;
+  cliCommand?: string;
+  cliArgsPrefix?: string[];
   installGuidance: string[];
 }
 
@@ -18,7 +22,6 @@ export function createPythonCliCommandProbe(
 ): CommandProbe {
   const probeEnv: NodeJS.ProcessEnv = { ...environment, PATH: pathValue, PYTHONUTF8: '1' };
   if (platform === 'win32') {
-    probeEnv.PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false';
     probeEnv.PYLAUNCHER_ALLOW_INSTALL = undefined;
   }
   return async (command, args) => {
@@ -49,12 +52,37 @@ export async function inspectPythonCliReadiness(
   const probe = createPythonCliCommandProbe(pathValue, environment, platform, executor);
   if (platform === 'win32') {
     const windows = await inspectWindowsPythonCliTools(probe, configuredPath);
-    return { aapDemo: windows.aapDemo, pipx: windows.pipx, windows, installGuidance: [] };
+    const cliCommand = configuredPath === 'aap-demo' && windows.pipxManagedAapDemo
+      ? await resolveWindowsPipxAapDemoPython(executor, pathValue, environment)
+      : configuredPath === 'aap-demo' ? undefined : windows.aapDemo ? configuredPath : undefined;
+    const aapDemo = Boolean(cliCommand);
+    return {
+      aapDemo,
+      pipx: windows.pipx,
+      pipxManagedAapDemo: windows.pipxManagedAapDemo,
+      windows,
+      ...(cliCommand ? {
+        cliCommand,
+        ...(configuredPath === 'aap-demo' ? { cliArgsPrefix: ['-m', 'aap_demo'] } : {}),
+      } : {}),
+      installGuidance: [],
+    };
   }
 
   const pipx = await probe('pipx', ['--version']);
-  const aapDemo = await canInvokeCli(configuredPath, pathValue, environment, platform, executor);
-  return { aapDemo, pipx, installGuidance: pipx ? [] : pipxInstallGuidance(platform) };
+  const pipxManagedAapDemo = configuredPath === 'aap-demo'
+    && pipx
+    && await probe('pipx', ['runpip', 'aap-demo', 'show', 'aap-demo']);
+  const cliInvokable = await canInvokeCli(configuredPath, pathValue, environment, platform, executor);
+  const aapDemo = configuredPath === 'aap-demo'
+    ? cliInvokable && pipxManagedAapDemo
+    : cliInvokable;
+  return {
+    aapDemo,
+    pipx,
+    pipxManagedAapDemo: Boolean(pipxManagedAapDemo),
+    installGuidance: pipx ? [] : pipxInstallGuidance(platform),
+  };
 }
 
 export function shouldAutomaticallyInstallCli(options: {

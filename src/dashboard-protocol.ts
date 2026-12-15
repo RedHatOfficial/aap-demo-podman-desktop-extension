@@ -21,7 +21,6 @@ export type DashboardRequestMessage =
   | { type: 'install-cli' }
   | { type: 'check-python-cli' }
   | { type: 'update-cli' }
-  | { type: 'update-extension' }
   | { type: 'setup-extension' }
   | { type: 'install-runtime' }
   | { type: 'check-runtime' }
@@ -117,7 +116,7 @@ export function isDashboardPythonCliInstallMessage(message: unknown): message is
   if (typeof message !== 'object' || message === null) return false;
   const candidate = message as Partial<DashboardPythonCliInstallMessage>;
   return candidate.type !== undefined && pythonCliInstallMessageTypes.includes(candidate.type)
-    && candidate.stage !== undefined && ['python-manager', 'python313', 'pipx', 'aap-demo'].includes(candidate.stage)
+    && candidate.stage !== undefined && ['python313', 'pipx', 'aap-demo'].includes(candidate.stage)
     && typeof candidate.message === 'string'
     && (candidate.checkAgain === undefined || typeof candidate.checkAgain === 'boolean');
 }
@@ -129,7 +128,6 @@ export function isDashboardRequestMessage(message: unknown): message is Dashboar
   if (candidate.type === 'install-cli') return true;
   if (candidate.type === 'check-python-cli') return true;
   if (candidate.type === 'update-cli') return true;
-  if (candidate.type === 'update-extension') return true;
   if (candidate.type === 'setup-extension') return true;
   if (candidate.type === 'install-runtime') return true;
   if (candidate.type === 'check-runtime') return true;

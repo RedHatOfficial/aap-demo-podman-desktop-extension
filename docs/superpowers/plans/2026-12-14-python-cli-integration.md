@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Windows setup update:** The accepted design was revised after local testing. Install the Python 3.13 runtime directly with `winget install --id Python.Python.3.13 --exact --source winget --interactive`; do not install Python Install Manager. Run all missing Windows setup commands in one visible PowerShell session and refresh the dashboard after a completion marker and readiness recheck.
+
 **Goal:** Move the Podman Desktop extension's aap-demo install and update flow to the pipx-distributed Python CLI, including active Windows Python 3.13 installation when needed.
 
-**Architecture:** Keep normal CLI invocation behind `AapDemoService` and the configured `aap-demo.cliPath`. Add a small setup planner that checks Windows Python 3.13, pipx, and aap-demo in order, runs missing install stages in a visible PowerShell terminal, and rechecks after PATH refreshes. Install and update the package through pipx and `aap-demo update`; preserve old source checkouts and CLI data. Treat upstream issue #476 as the Fix SSL release gate: only use a documented CA recovery action present in the pipx-installed Python package, and verify trust before reporting success.
+**Architecture:** Keep normal CLI invocation behind `AapDemoService` and the configured `aap-demo.cliPath`. Add a small setup planner that checks Windows Python 3.13, pipx, and aap-demo; runs every missing install command in a visible PowerShell terminal; and rechecks readiness after the terminal writes a completion marker. Install with pipx and update with `pipx upgrade aap-demo` only after confirming the default CLI is pipx-managed; never call `aap-demo update`, which can route a legacy checkout wrapper to `git pull`. Preserve old source checkouts and CLI data. Treat upstream issue #476 as the Fix SSL release gate: only use a documented CA recovery action present in the pipx-installed Python package, and verify trust before reporting success.
 
 **Tech Stack:** TypeScript, Node.js 24+, Podman Desktop API, PowerShell, WinGet, Python 3.13, pipx, Vitest.
 
@@ -13,9 +15,9 @@
 ## Global Constraints
 
 - The upstream CLI package requires Python `>=3.9`.
-- On Windows, install the Python install manager with `winget install 9NQ7512CXL7T -e` and Python 3.13 with `py install 3.13`.
+- On Windows, install Python 3.13 directly with `winget install --id Python.Python.3.13 --exact --source winget --interactive` when missing.
 - Current pipx requires Python `>=3.11`.
-- Install the released CLI with `pipx install aap-demo`; update it with `aap-demo update`.
+- Install the released CLI with `pipx install aap-demo`; update it with `pipx upgrade aap-demo` after verifying the pipx package.
 - Show Windows installation commands in a visible PowerShell terminal; do not install silently or elevate privileges.
 - Keep `aap-demo.cliPath` supported. Deprecate `aap-demo.installLocation` without deleting its contents or moving CLI data.
 - Keep Node.js `>=24`, Podman Desktop `>=1.12`, Linux/macOS execution, Flatpak host dispatch, and the current dashboard protocol working.
@@ -28,11 +30,11 @@
 
 - Create `src/python-cli-setup.ts` for Python/pipx/CLI prerequisite state, ordered setup steps, and platform-specific pipx guidance.
 - Create `src/python-cli-installer.ts` for visible Windows PowerShell stage launching and completion/retry reporting; keep the generic Node.js runtime installer focused on Node.js.
-- Modify `src/executable-path.ts` to find the Python install manager aliases and the pipx user application directory on Windows while preserving current user PATH precedence.
+- Modify `src/executable-path.ts` to find Python and the pipx user application directory on Windows while preserving current user PATH precedence.
 - Modify `src/prerequisites.ts` and `src/cli-readiness.ts` to remove source-installer-file gating; combine synchronous CLI prerequisites with the async Python/pipx setup probe in `src/extension.ts`.
-- Modify `src/aap-demo-service.ts`, `src/status-parser.ts`, and `src/extension.ts` to match the Python CLI's pull-secret/key environment names, parse its status output, route package install through pipx, and update through `aap-demo update`; leave configured CLI invocation and the Flatpak host bridge intact.
+- Modify `src/aap-demo-service.ts`, `src/status-parser.ts`, and `src/extension.ts` to match the Python CLI's pull-secret/key environment names, parse its status output, route package install and update through pipx, and preserve configured CLI invocation and the Flatpak host bridge. The Update button must not call `aap-demo update`.
 - Resolve the Fix SSL integration against upstream issue #476 before replacing its `trust-ca` invocation: verify the pipx package includes a documented public recovery command and test its result. Keep Fix SSL migration gated until the release includes a supported action; do not substitute `trust.install_ca`, `status`, `deploy`, or private APIs.
-- Modify `src/dashboard-protocol.ts`, `src/webview/dashboard.ts`, `src/webview/cli-ui.ts`, and `src/webview/index.html` for setup-stage progress, fresh-shell checkpoints, retry, and accurate pipx-based labels.
+- Modify `src/dashboard-protocol.ts`, `src/webview/dashboard.ts`, `src/webview/cli-ui.ts`, and `src/webview/index.html` for setup progress, completion, retry, and accurate pipx-based labels.
 - Modify `package.json` to retain but deprecate the source-checkout setting; modify `README.md` and create `docs/windows-python-setup.md` for user instructions and CRC boundaries.
 - Extend focused suites under `tests/`, especially `python-cli-setup.test.ts`, `python-cli-installer.test.ts`, `executable-path.test.ts`, `prerequisites.test.ts`, `cli-readiness.test.ts`, `aap-demo-service.test.ts`, `status-parser.test.ts`, `dashboard-protocol.test.ts`, and `cli-ui.test.ts`.
 
@@ -190,13 +192,13 @@ git commit -m "feat: detect Python CLI prerequisites"
 - Test: `tests/addon-ui.test.ts`
 
 **Interfaces:**
-- Add `'update'` to `AapDemoAction`; `AapDemoService.run('update')` invokes the configured CLI with `['update']` and the normal UTF-8/quiet environment.
+- The dashboard's **Update aap-demo** command invokes `pipx upgrade aap-demo` through the host command resolver. Only enable it for a pipx-managed default CLI; custom paths and legacy wrappers do not use the package updater.
 - Map extension `pullSecretPath` to `AAP_DEMO_PULL_SECRET`, which the Python CLI reads; do not send the obsolete Bash-only `PULL_SECRET_PATH` name.
 - Map the extension's OpenAI key to Python's `AO_LLM_API_KEY`; for Flatpak, keep the key out of process arguments and carry it over stdin into the host-side command environment.
 - Parse and test the Python CLI's `Tool:`, `Cluster:`, `AAP Deployments:`, `Credentials:`, `Addons:`, and `TLS:` status output before replacing the installer.
 - Keep command IDs `aap-demo.installCli` and `aap-demo.updateCli` and the `aap-demo.cliPath` setting.
 - Preserve Fix SSL through the documented recovery action shipped in the pipx package. Treat the action's success/failure result as authoritative; the `trust.install_ca` setting only controls lifecycle trust and cannot replace this action.
-- Replace the `runCliMaintenance` source clone/pull path with package installation through `pipx install aap-demo` and `AapDemoService.run('update')`.
+- Replace the `runCliMaintenance` source clone/pull path with package installation through `pipx install aap-demo` and package updates through `pipx upgrade aap-demo`.
 - Keep `aap-demo.installLocation` in the extension manifest for compatibility, but change its description to say that packaged installs use pipx and existing source directories are not modified.
 
 - [ ] **Step 1: Add a failing service test for `update`**
@@ -222,7 +224,7 @@ Expected: FAIL at compile/runtime because `update` is not part of
 - [ ] **Step 3: Add install/update lifecycle characterization tests**
 
 In `tests/extension-activation.test.ts`, assert install calls pipx with
-`install aap-demo`, update invokes the configured CLI with `update`, and neither
+`install aap-demo`, update invokes pipx with `upgrade aap-demo`, and neither
 operation calls Git clone/pull or reads the old source installer's path. Add a
 fixture containing an unrelated existing checkout and assert its files remain
 untouched. Delete `tests/cli-checkout.test.ts` after confirming extension
@@ -260,7 +262,7 @@ contract; do not claim the Python package reads
 
 Run: `npm test -- --run tests/aap-demo-service.test.ts tests/extension-activation.test.ts tests/status-parser.test.ts tests/addon-ui.test.ts`
 
-Expected: PASS; update invokes `aap-demo update`, install uses pipx, and no
+Expected: PASS; update invokes `pipx upgrade aap-demo`, install uses pipx, and no
 test expects a source checkout to be cloned or deleted for CLI installation.
 Also verify Fix SSL invokes the documented recovery action included in the
 pipx-installed Python package, and reports success only after trust is
@@ -292,7 +294,7 @@ git commit -m "feat: install aap-demo through pipx"
 - `createPythonCliTerminalLaunchSpec(step: PythonCliInstallStep): TerminalLaunchSpec` builds a visible PowerShell command for one setup step using the existing terminal-launch shape.
 - `PythonCliInstaller` consumes `nextWindowsPythonCliStep`, `inspectWindowsPythonCliTools`, and a visible terminal launcher; it returns a typed stage result (`started`, `needs-refresh`, `complete`, or `failed`).
 - Add dashboard messages `python-cli-install-progress`, `python-cli-install-needs-refresh`, `python-cli-install-complete`, and `python-cli-install-failed`, each carrying the current stage and a user-facing message.
-- Preserve `install-cli` and `update-cli` messages and command IDs; update the button text/title to describe Python/pipx installation and `aap-demo update`.
+- Preserve `install-cli` and `update-cli` messages and command IDs; update the button text/title to describe Python/pipx installation and `pipx upgrade aap-demo`.
 
 - [ ] **Step 1: Add failing installer tests for each visible Windows stage**
 

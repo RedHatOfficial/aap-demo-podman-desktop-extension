@@ -25,9 +25,9 @@ available. The configured augmented `PATH` is forwarded through that bridge,
 including for the CRC cache locations that may contain `oc`.
 
 The host bridge forwards the non-secret CLI settings needed by the workflow,
-including quiet mode, UTF-8 settings, CRC resources, pull-secret location, AO
-provider settings, and the Galaxy token path. `OPENAI_API_KEY` is excluded from
-all process and environment arguments. For AO add-on actions, the extension
+including UTF-8 settings, CRC resources, pull-secret location, AO provider
+settings, and the Galaxy token path. `OPENAI_API_KEY` is excluded from all
+process and environment arguments. For AO add-on actions, the extension
 starts a host-side `/bin/sh` wrapper, sends the key through standard input, and
 lets the wrapper export it only for the host-side `aap-demo` child. Existing
 saved keys are reused, so the dashboard does not prompt again unnecessarily.

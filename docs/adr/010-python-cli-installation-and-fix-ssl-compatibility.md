@@ -35,7 +35,11 @@ Install and update the published Python package through pipx on supported
 platforms:
 
 - Install with `pipx install aap-demo`.
-- Update through `aap-demo update`.
+- Update with `pipx upgrade aap-demo`; do not invoke `aap-demo update` from the
+  extension because a legacy checkout wrapper can route that command to `git pull`.
+- Offer the Update button only after confirming the default `aap-demo` command
+  is installed in pipx. A legacy wrapper alone requires package installation,
+  and a custom `aap-demo.cliPath` has no extension-managed update action.
 - Keep `aap-demo.cliPath` as the configured executable override.
 - Deprecate `aap-demo.installLocation` for CLI installation without deleting,
   moving, or rewriting an existing checkout or user data.
@@ -50,25 +54,26 @@ configured executable precedence.
 
 ### Install missing Windows prerequisites visibly
 
-When the user selects **Install aap-demo**, inspect setup stages and install
-only missing prerequisites. Run each Windows stage in a visible PowerShell
-terminal, do not elevate privileges, and require a fresh-shell check after
-installing the Python Install Manager or changing PATH:
+When the user selects **Install aap-demo**, inspect setup state and install
+only missing prerequisites in one visible PowerShell session. Install the
+Python 3.13 runtime directly with
+`winget install --id Python.Python.3.13 --exact --source winget --interactive`
+when `py -3.13` is unavailable. Then verify Python, bootstrap pipx with
+`py -3.13 -m pip install --user pipx`, run
+`py -3.13 -m pipx ensurepath` when needed, and install `aap-demo` through
+`py -3.13 -m pipx`. Refresh PATH between commands that depend on newly
+installed tools. On Windows, do not execute pipx's or aap-demo's generated
+`.exe` console shims; invoke pipx with `py -3.13 -m pipx` and invoke aap-demo
+with the pipx venv's signed `python.exe -m aap_demo` entry point. This avoids
+Smart App Control blocks on unsigned generated launchers.
 
-1. Install the Python Install Manager with
-   `winget install 9NQ7512CXL7T -e` when `py` is missing.
-2. Install and verify Python 3.13 with `py install 3.13` and
-   `py -3.13 --version` when that interpreter is missing.
-3. Bootstrap pipx with `py -3.13 -m pip install --user pipx`, then run
-   `py -3.13 -m pipx ensurepath` when pipx is missing.
-4. Install and verify the package with `pipx install aap-demo` and
-   `aap-demo version` when it is missing.
-
-Report each stage's progress or failure and allow retry. The extension must
-not remove a conflicting executable or modify an existing checkout
-automatically. Python installation eligibility is independent of CRC
-eligibility: CRC's Windows edition and local `C:` drive requirements remain
-separate prerequisite guidance.
+Report progress and failures in the visible terminal and dashboard. After the
+terminal reports completion, recheck Python and the pipx-managed CLI before
+marking setup complete. Allow retry; completed prerequisites are skipped. Do
+not elevate privileges, remove conflicting executables, or modify an existing
+checkout automatically. Python installation eligibility is independent of
+CRC eligibility: CRC's Windows edition and local `C:` drive requirements
+remain separate prerequisite guidance.
 
 ### Keep cluster and user data workflows separate
 
@@ -95,8 +100,8 @@ proceed independently of this Fix SSL gate.
   legacy distribution path and keeps Git/Bash requirements on Windows. Use the
   Python package and pipx as the distribution contract instead.
 - **Install Python and pipx silently:** This hides package-manager prompts and
-  makes setup progress difficult to inspect. Use visible, staged PowerShell
-  commands with retry checkpoints.
+  makes setup progress difficult to inspect. Use a visible PowerShell session
+  that installs missing components in sequence and reports completion.
 - **Use `trust.install_ca` or `status` as the Fix SSL action:** The setting
   enables lifecycle trust, while the published package's `status` only reports
   trust. Neither is a verified standalone repair action.
@@ -109,8 +114,9 @@ proceed independently of this Fix SSL gate.
 
 Users can install the Python toolchain from the extension on Windows without
 Git Bash, while users with Python or pipx already installed skip completed
-stages. Package installation and updates no longer depend on mutating an
-`aap-demo` checkout. Existing CLI data and source directories remain in place.
+steps. Package installation and updates use pipx directly and no longer
+depend on mutating an `aap-demo` checkout or invoking a legacy wrapper's
+`update` command. Existing CLI data and source directories remain in place.
 
 The extension must adapt its environment mappings, executable lookup, status
 parser, dashboard messages, and documentation to the Python CLI. Fix SSL

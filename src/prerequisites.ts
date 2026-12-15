@@ -22,7 +22,7 @@ export interface PrerequisiteSettings {
 }
 
 export interface PrerequisiteStatus {
-  cli: { available: boolean; path?: string; version?: string };
+  cli: { available: boolean; updateAvailable?: boolean; path?: string; version?: string };
   cpus: { value: number; valid: boolean; minimum: number };
   crc: { available: boolean; path?: string };
   pullSecret: { configured: boolean; exists: boolean; path?: string };

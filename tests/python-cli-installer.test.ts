@@ -1,6 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
-import { createPythonCliTerminalLaunchSpec, PythonCliInstaller } from '../src/python-cli-installer';
+import {
+  createPythonCliTerminalLaunchSpec,
+  PythonCliInstaller,
+  refreshWindowsPythonCliPath,
+} from '../src/python-cli-installer';
 import type { TerminalLaunchSpec } from '../src/runtime-installer';
 
 function scriptOf(spec: TerminalLaunchSpec): string {
@@ -17,63 +21,70 @@ function fixture() {
 }
 
 describe('PythonCliInstaller', () => {
-  it('runs each missing stage in a visible PowerShell and advances only on Check again', async () => {
-    const { installer, launch, available } = fixture();
-    const run = async (stage: string, status: string, commands: string[], checkAgain = false) => {
-      expect(await installer.run(checkAgain)).toMatchObject({ stage, status });
-      const spec = launch.mock.lastCall![0];
-      expect(spec.command).toBe('wt.exe');
-      expect(spec.args.slice(0, 2)).toEqual(['new-tab', 'powershell.exe']);
-      const script = scriptOf(spec);
-      let previousIndex = -1;
-      for (const command of commands) {
-        const index = script.indexOf(command);
-        expect(index).toBeGreaterThan(previousIndex);
-        previousIndex = index;
-      }
-      expect(script).not.toMatch(/RunAs|--silent|Node\.js/i);
+  it('keeps existing system command paths ahead of the pipx user bin directory', async () => {
+    const basePath = 'C:\\Program Files\\Red Hat OpenShift Local;C:\\Windows\\System32';
+    const pipxBin = 'C:\\Users\\adler\\.local\\bin';
+    const responses = [
+      { exitCode: 0, stdout: basePath, stderr: '' },
+      { exitCode: 0, stdout: pipxBin, stderr: '' },
+    ];
+    const executor = {
+      run: vi.fn(async () => responses.shift()!),
     };
 
-    await run('python-manager', 'needs-refresh', ['winget install 9NQ7512CXL7T -e']);
-    available.add('py install --help');
-    await installer.run();
-    expect(launch).toHaveBeenCalledTimes(1);
-    await run('python313', 'started', ['py install 3.13'], true);
-    available.add('py -3.13 --version');
-    await run('pipx', 'needs-refresh', [
-      'py -3.13 -m pip install --user pipx',
-      'py -3.13 -m pipx ensurepath',
-    ], true);
-    available.add('py -3.13 -m pipx --version');
-    available.add('pipx --version');
-    await run('aap-demo', 'started', ['pipx install aap-demo'], true);
-    available.add('aap-demo version');
-    expect(await installer.run(true)).toMatchObject({ stage: 'aap-demo', status: 'complete' });
-    expect(launch).toHaveBeenCalledTimes(4);
+    const refreshedPath = await refreshWindowsPythonCliPath(executor, basePath);
+
+    expect(refreshedPath).toBe(`${basePath};${pipxBin}`);
   });
 
-  it('uses the current machine and user PATH and stops the pipx stage if bootstrap fails', () => {
+  it('runs Python, pipx, and aap-demo setup in one visible PowerShell session', async () => {
+    const { installer, launch } = fixture();
+    const result = await installer.run();
+
+    expect(result).toMatchObject({ status: 'started', stage: 'python313' });
+    expect(result.completionFile).toBeTruthy();
+    expect(launch).toHaveBeenCalledTimes(1);
+    const spec = launch.mock.lastCall![0];
+    expect(spec.command).toBe('wt.exe');
+    expect(spec.args.slice(0, 2)).toEqual(['new-tab', 'powershell.exe']);
+    const script = scriptOf(spec);
+    const commands = [
+      'winget install --id Python.Python.3.13 --exact --source winget --interactive',
+      'py -3.13 --version',
+      'py -3.13 -m pip install --user pipx',
+      'py -3.13 -m pipx ensurepath',
+      'py -3.13 -m pipx install aap-demo',
+    ];
+    let previousIndex = -1;
+    for (const command of commands) {
+      const index = script.indexOf(command);
+      expect(index).toBeGreaterThan(previousIndex);
+      previousIndex = index;
+    }
+    expect(script).toContain('Python and aap-demo setup finished');
+    expect(script).not.toMatch(/pymanager|pipx\.exe|--silent|RunAs/i);
+  });
+
+  it('refreshes registry PATH and stops when a setup command fails', () => {
     const script = scriptOf(createPythonCliTerminalLaunchSpec({
       stage: 'pipx',
       commands: [
         { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', 'pipx'] },
         { command: 'py', args: ['-3.13', '-m', 'pipx', 'ensurepath'] },
       ],
-      requiresFreshPowerShell: true,
     }));
     expect(script).toContain("GetEnvironmentVariable('Path', 'Machine')");
     expect(script).toContain("GetEnvironmentVariable('Path', 'User')");
     expect(script).toMatch(/pip install --user pipx[\s\S]*\$LASTEXITCODE[\s\S]*pipx ensurepath/);
   });
 
-  it.skipIf(process.platform !== 'win32')('runs the generated PowerShell and skips the follow-up command after a nonzero exit', () => {
+  it.skipIf(process.platform !== 'win32')('runs the generated PowerShell and skips follow-up commands after a failure', () => {
     const spec = createPythonCliTerminalLaunchSpec({
       stage: 'pipx',
       commands: [
         { command: 'cmd.exe', args: ['/d', '/c', 'exit 7'] },
         { command: 'cmd.exe', args: ['/d', '/c', 'echo FOLLOW_UP_RAN'] },
       ],
-      requiresFreshPowerShell: true,
     });
     const result = spawnSync('powershell.exe', ['-NonInteractive', ...spec.args.slice(2)], { encoding: 'utf8', timeout: 10_000 });
     expect(result.status).toBe(1);
@@ -81,86 +92,38 @@ describe('PythonCliInstaller', () => {
     expect(result.stdout).not.toContain('FOLLOW_UP_RAN');
   });
 
-  it('reports an unconfirmed stage and offers the same command on retry', async () => {
-    const { installer, launch } = fixture();
-    expect(await installer.run()).toMatchObject({ status: 'needs-refresh' });
-    expect(await installer.run(true)).toMatchObject({
-      status: 'failed', stage: 'python-manager', message: expect.stringContaining('winget install 9NQ7512CXL7T -e'),
-    });
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(await installer.run()).toMatchObject({ status: 'needs-refresh', stage: 'python-manager' });
-    expect(launch).toHaveBeenCalledTimes(2);
-  });
-
-  it('offers the exact manager command and manual fallback when WinGet is unavailable', async () => {
+  it('reports a useful error when WinGet is unavailable', async () => {
     const { installer, launch, available } = fixture();
     available.delete('winget --version');
+
     expect(await installer.run()).toMatchObject({
-      status: 'failed', stage: 'python-manager',
-      message: expect.stringMatching(/pymanager install 3\.13[\s\S]*winget install 9NQ7512CXL7T -e/),
+      status: 'failed',
+      stage: 'python313',
+      message: expect.stringMatching(/WinGet is unavailable[\s\S]*winget install --id Python\.Python\.3\.13/),
     });
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it('allows a retry when the visible terminal launch fails', async () => {
+  it('allows retry when opening the visible terminal fails', async () => {
     const { installer, launch } = fixture();
     launch.mockRejectedValueOnce(new Error('Windows Terminal unavailable'));
+
     expect(await installer.run()).toMatchObject({
-      status: 'failed', stage: 'python-manager',
-      message: expect.stringContaining('winget install 9NQ7512CXL7T -e'),
+      status: 'failed',
+      stage: 'python313',
+      message: expect.stringContaining('winget install --id Python.Python.3.13'),
     });
-    expect(await installer.run()).toMatchObject({ status: 'needs-refresh', stage: 'python-manager' });
+    expect(await installer.run()).toMatchObject({ status: 'started', stage: 'python313' });
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
-  it('repairs the PATH when the pipx module is present but its executable is not', async () => {
-    const { installer, launch, available } = fixture();
-    available.add('py install --help');
-    available.add('py -3.13 --version');
-    available.add('py -3.13 -m pipx --version');
-    expect(await installer.run()).toMatchObject({ stage: 'pipx', status: 'needs-refresh' });
-    const script = scriptOf(launch.mock.lastCall![0]);
-    expect(script).toContain('py -3.13 -m pipx ensurepath');
-    expect(script).not.toContain('pip install --user pipx');
-  });
+  it('does not bootstrap Python for an already usable custom CLI', async () => {
+    const { launch, available, probe } = fixture();
+    const customCliPath = 'C:\\Tools\\aap-demo.exe';
+    available.add(`${customCliPath} --version`);
+    const installer = new PythonCliInstaller(probe, { launch }, customCliPath);
 
-  it('uses pipx already on PATH even when installed outside Python 3.13', async () => {
-    const { installer, launch, available } = fixture();
-    available.add('py install --help');
-    available.add('py -3.13 --version');
-    available.add('pipx --version');
-    expect(await installer.run()).toMatchObject({ stage: 'aap-demo', status: 'started' });
-    expect(scriptOf(launch.mock.lastCall![0])).toContain('pipx install aap-demo');
-  });
-
-  it('keeps an available legacy Python 3.13 and skips the manager bootstrap', async () => {
-    const { installer, launch, available } = fixture();
-    available.add('py -3.13 --version');
-    available.add('py -3.13 -m pipx --version');
-    available.add('pipx --version');
-    expect(await installer.run()).toMatchObject({ stage: 'aap-demo', status: 'started' });
-    expect(scriptOf(launch.mock.lastCall![0])).toContain('pipx install aap-demo');
-  });
-
-  it('uses pymanager to install and run 3.13 when the legacy py command shadows it', async () => {
-    const { installer, launch, available } = fixture();
-    available.add('pymanager install --help');
-    expect(await installer.run()).toMatchObject({ stage: 'python313', status: 'started' });
-    expect(scriptOf(launch.mock.lastCall![0])).toContain('pymanager install 3.13');
-    available.add('pymanager exec -V:3.13 --version');
-    expect(await installer.run(true)).toMatchObject({ stage: 'pipx', status: 'needs-refresh' });
-    const script = scriptOf(launch.mock.lastCall![0]);
-    expect(script).toContain('pymanager exec -V:3.13 -m pip install --user pipx');
-    expect(script).toContain('pymanager exec -V:3.13 -m pipx ensurepath');
-    available.add('pymanager exec -V:3.13 -m pipx --version');
-    available.add('pipx --version');
-    expect(await installer.run(true)).toMatchObject({ stage: 'aap-demo', status: 'started' });
-  });
-
-  it('does not reinstall anything for an already usable configured CLI', async () => {
-    const { installer, launch, available } = fixture();
-    available.add('aap-demo --version');
-    expect(await installer.run()).toMatchObject({ stage: 'aap-demo', status: 'complete' });
+    expect(await installer.run()).toMatchObject({ status: 'complete', stage: 'aap-demo' });
     expect(launch).not.toHaveBeenCalled();
   });
 });
