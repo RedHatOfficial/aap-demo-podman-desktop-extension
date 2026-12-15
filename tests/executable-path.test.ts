@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   augmentPath,
+  augmentWindowsGitBashPath,
   crcCacheExecutableDirectories,
   resolveConfiguredExecutable,
   resolveExecutablePath,
@@ -177,6 +178,53 @@ describe('augmentPath', () => {
       path.join(os.homedir(), '.crc', 'bin'),
       path.join(os.homedir(), '.local', 'bin'),
     ]));
+  });
+});
+
+describe('augmentWindowsGitBashPath', () => {
+  const gitExecutable = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  const gitUsrBin = 'C:\\Program Files\\Git\\usr\\bin';
+
+  it('puts Git Bash and its base64 tool first for Windows add-on commands', () => {
+    const availableTools = new Set([
+      `${gitUsrBin}\\bash.exe`.toLowerCase(),
+      `${gitUsrBin}\\base64.exe`.toLowerCase(),
+    ]);
+
+    const result = augmentWindowsGitBashPath(
+      `C:\\Windows\\System32;C:\\Program Files\\Git\\cmd;${gitUsrBin}`,
+      {
+        platform: 'win32',
+        gitExecutablePath: gitExecutable,
+        fileExists: file => availableTools.has(file.toLowerCase()),
+      },
+    );
+
+    expect(result.split(';')).toEqual([
+      gitUsrBin,
+      'C:\\Windows\\System32',
+      'C:\\Program Files\\Git\\cmd',
+    ]);
+  });
+
+  it('leaves non-Windows paths unchanged', () => {
+    const originalPath = '/usr/bin:/bin';
+
+    expect(augmentWindowsGitBashPath(originalPath, {
+      platform: 'darwin',
+      gitExecutablePath: 'C:\\Program Files\\Git\\cmd\\git.exe',
+      fileExists: () => true,
+    })).toBe(originalPath);
+  });
+
+  it('leaves the Windows path unchanged if Git lacks the required tools', () => {
+    const originalPath = 'C:\\Windows\\System32';
+
+    expect(augmentWindowsGitBashPath(originalPath, {
+      platform: 'win32',
+      gitExecutablePath: gitExecutable,
+      fileExists: file => file.toLowerCase().endsWith('bash.exe'),
+    })).toBe(originalPath);
   });
 });
 

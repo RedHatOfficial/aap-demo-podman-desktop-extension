@@ -1,4 +1,4 @@
-import { accessSync, constants, readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -7,6 +7,12 @@ export interface ResolveExecutablePathOptions {
   localAppData?: string;
   pathExt?: string;
   platform?: NodeJS.Platform;
+}
+
+export interface WindowsGitBashPathOptions {
+  platform?: NodeJS.Platform;
+  gitExecutablePath?: string;
+  fileExists?: (filePath: string) => boolean;
 }
 
 function isExecutable(candidate: string): boolean {
@@ -106,6 +112,38 @@ export function augmentPath(
   return [...new Set([...pathValue.split(path.delimiter), ...fallbackDirectories(options)])]
     .filter(Boolean)
     .join(path.delimiter);
+}
+
+export function augmentWindowsGitBashPath(
+  pathValue: string,
+  options: WindowsGitBashPathOptions = {},
+): string {
+  if ((options.platform ?? process.platform) !== 'win32') return pathValue;
+
+  const gitExecutable = options.gitExecutablePath
+    ?? resolveExecutablePath('git', pathValue, { platform: 'win32' });
+  if (!gitExecutable) return pathValue;
+
+  const windowsPath = path.win32;
+  const commandDirectory = windowsPath.basename(windowsPath.dirname(gitExecutable)).toLowerCase();
+  if (commandDirectory !== 'cmd' && commandDirectory !== 'bin') return pathValue;
+
+  const gitToolsDirectory = windowsPath.join(
+    windowsPath.dirname(windowsPath.dirname(gitExecutable)),
+    'usr',
+    'bin',
+  );
+  const fileExists = options.fileExists ?? existsSync;
+  if (!fileExists(windowsPath.join(gitToolsDirectory, 'bash.exe'))
+    || !fileExists(windowsPath.join(gitToolsDirectory, 'base64.exe'))) {
+    return pathValue;
+  }
+
+  const normalizedToolsDirectory = windowsPath.normalize(gitToolsDirectory).toLowerCase();
+  const existingEntries = pathValue
+    .split(windowsPath.delimiter)
+    .filter(entry => entry && windowsPath.normalize(entry).toLowerCase() !== normalizedToolsDirectory);
+  return [gitToolsDirectory, ...existingEntries].join(windowsPath.delimiter);
 }
 
 export function resolveExecutablePath(

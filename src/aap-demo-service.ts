@@ -2,6 +2,7 @@ import type {
   CommandResult,
   CommandRunnerOptions,
 } from './command-runner';
+import { augmentWindowsGitBashPath } from './executable-path';
 import { forwardHostEnvironment, resolveHostCommand } from './host-command';
 import { cleanTerminalOutput } from './terminal-output';
 
@@ -178,6 +179,9 @@ export class AapDemoService {
     options?: CommandRunnerOptions,
   ): Promise<CommandResult> {
     const optionsWithSettings = this.withSettings(options, true, true);
+    if (this.isWindowsHost() && optionsWithSettings.env) {
+      optionsWithSettings.env.PATH = augmentWindowsGitBashPath(optionsWithSettings.env.PATH ?? '');
+    }
     const command = this.resolveCliCommand(optionsWithSettings?.env);
     const addonArgs = [action, addon];
     if (command.argsPrefix.includes('--host') && optionsWithSettings?.env?.AO_LLM_API_KEY) {
