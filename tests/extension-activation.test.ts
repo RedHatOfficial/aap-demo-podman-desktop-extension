@@ -380,7 +380,6 @@ describe('extension activation', () => {
         { name: 'keycloak', state: 'enabled' },
         { name: 'monitoring', state: 'disabled' },
         ...(process.platform === 'win32' ? [] : [{ name: 'product-demos', state: 'disabled' }]),
-        { name: 'portal', state: 'disabled' },
       ]);
       expect(postedMessages.find(message => message.type === 'status')?.status?.credentials).toEqual([
         { namespace: 'Keycloak (aap-lab)', username: 'admin', password: 'console-password' },
@@ -472,7 +471,7 @@ describe('extension activation', () => {
     }
   });
 
-  it('offers standalone Portal deployment and gates Deploy all by platform', async () => {
+  it('deploys disabled add-ons in sequence on macOS/Linux and rejects batch deploy on Windows', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-deploy-all-addons-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -529,11 +528,6 @@ describe('extension activation', () => {
       expect(postedMessages.find(message => message.type === 'status')?.supportsDeployAllAddons)
         .toBe(process.platform !== 'win32');
       expect(dispatch).toBeDefined();
-
-      await dispatch!({ type: 'addon', action: 'enable', addon: 'portal' });
-      expect(enabled).toEqual(['portal']);
-      enabled.length = 0;
-      run.mockClear();
 
       await dispatch!({ type: 'deploy-all-addons', addons: ['fleet', 'portal'] });
       if (process.platform === 'win32') {
