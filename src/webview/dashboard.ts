@@ -568,7 +568,7 @@ function renderStatus(
     addSubscription.hidden = status.cluster.state !== 'running'
       || status.routes.length === 0
       || status.credentials.length === 0
-      || status.subscription?.licensed === true;
+      || status.subscription?.licensed !== false;
   }
   if (fixSslButton) fixSslButton.hidden = !shouldShowFixSsl(status, supportsTrustCa);
   renderAddons(status);
