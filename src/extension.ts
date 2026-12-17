@@ -76,6 +76,7 @@ import {
   formatSubscriptionAttachmentError,
   getControllerSubscriptionStatus,
   withTlsRetry,
+  createCurlControllerRequester,
 } from './subscription-attach';
 import { cleanTerminalOutput } from './terminal-output';
 
@@ -494,6 +495,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   };
   const subscriptionRequester = (statusOutput?: string) => withTlsRetry(
     () => resolveSubscriptionController(statusOutput, { fresh: true }),
+    createCurlControllerRequester(runner, settings.pathValue, process.env),
   );
   const attachSubscription = async (
     statusOutput?: string,

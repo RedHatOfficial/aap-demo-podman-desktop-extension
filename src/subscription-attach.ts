@@ -1,4 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as https from 'node:https';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+import type { CommandExecutor } from './aap-demo-service';
+import { resolveHostCommand } from './host-command';
 import type { SubscriptionCredentials } from './subscription-credentials';
 
 export interface ControllerCredentials {
@@ -74,7 +80,7 @@ function normalizeControllerUrl(url: string): URL {
   return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
 }
 
-const TLS_ERROR_PATTERN = /self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain|unable to get (?:local )?issuer certificate|CERT_/i;
+const TLS_ERROR_PATTERN = /self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain|unable to get (?:local )?issuer certificate|CERT_|SSL certificate problem|TLS verification failed/i;
 
 export function isTlsVerificationError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -184,6 +190,130 @@ export function requestControllerJson(
     if (payload) request.write(payload);
     request.end();
   });
+}
+
+/** Quote a value for a curl config file (`-K`); curl unescapes \\ \" \t \n \r \v. */
+export function curlConfigQuote(value: string): string {
+  return `"${value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\t/g, '\\t')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\v/g, '\\v')}"`;
+}
+
+// curl exit codes: 35 handshake, 51 peer cert, 58 local cert, 60 CA verification.
+const CURL_TLS_EXIT_CODES = new Set([35, 51, 58, 60]);
+const STATUS_MARKER = '\n__AAP_DEMO_HTTP_STATUS__:';
+
+function isCommandMissing(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const exitCode = 'exitCode' in error ? error.exitCode : undefined;
+  const message = error instanceof Error ? error.message : '';
+  const stderr = 'stderr' in error ? String(error.stderr ?? '') : '';
+  if (exitCode === 127) return true;
+  if (typeof exitCode === 'number') return false;
+  return /ENOENT|not recognized|command not found/i.test(`${message}\n${stderr}`);
+}
+
+/**
+ * Calls the controller through `curl --cacert`, the same TLS stack the aap-demo
+ * CLI uses. Credentials, headers and the body travel on stdin as a curl config
+ * so they never appear in argv. Falls back to the Node https requester when
+ * curl is not installed.
+ */
+export function createCurlControllerRequester(
+  executor: CommandExecutor,
+  pathValue: string | undefined,
+  environment: NodeJS.ProcessEnv = process.env,
+  fallback: JsonRequester = requestControllerJson,
+  platform: NodeJS.Platform = process.platform,
+): JsonRequester {
+  return async (controller, method, path, body) => {
+    const url = new URL(path.replace(/^\//, ''), normalizeControllerUrl(controller.url));
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const config = [
+      `url = ${curlConfigQuote(url.toString())}`,
+      `request = ${curlConfigQuote(method)}`,
+      `user = ${curlConfigQuote(`${controller.username}:${controller.password}`)}`,
+      `header = ${curlConfigQuote('Accept: application/json')}`,
+      ...(payload !== undefined
+        ? [
+          `header = ${curlConfigQuote('Content-Type: application/json')}`,
+          `data-binary = ${curlConfigQuote(payload)}`,
+        ]
+        : []),
+    ].join('\n');
+
+    // curl accepts one CA bundle. Outside Flatpak combine every loaded CA into a
+    // private temp file; inside Flatpak the host cannot see our /tmp, so use the
+    // first host CA file path directly.
+    let bundleDirectory: string | undefined;
+    let caPath: string | undefined;
+    const caContents = controller.ca === undefined ? [] : [controller.ca].flat();
+    try {
+      if (environment.FLATPAK_ID) {
+        caPath = controller.caFiles?.[0];
+      } else if (caContents.length) {
+        bundleDirectory = mkdtempSync(nodePath.join(os.tmpdir(), 'aap-demo-ca-'));
+        caPath = nodePath.join(bundleDirectory, `${randomUUID()}.crt`);
+        writeFileSync(caPath, caContents.map(item => item.trim()).join('\n') + '\n', { mode: 0o600 });
+      } else {
+        caPath = controller.caFiles?.[0];
+      }
+
+      const host = resolveHostCommand(platform === 'win32' ? 'curl.exe' : 'curl', pathValue, environment, platform);
+      const args = [
+        ...host.argsPrefix,
+        '-sS',
+        '--connect-timeout', '10',
+        '--max-time', method === 'POST' ? '120' : '30',
+        ...(platform === 'win32' ? ['--ssl-no-revoke'] : []),
+        ...(caPath ? ['--cacert', caPath] : []),
+        '-w', `${STATUS_MARKER}%{http_code}`,
+        '-K', '-',
+      ];
+      let stdout: string;
+      try {
+        ({ stdout } = await executor.run(host.command, args, { input: `${config}\n` }));
+      } catch (error) {
+        if (isCommandMissing(error)) return await fallback(controller, method, path, body);
+        const exitCode = error && typeof error === 'object' && 'exitCode' in error ? error.exitCode : undefined;
+        const stderr = error && typeof error === 'object' && 'stderr' in error
+          ? String(error.stderr ?? '').trim()
+          : '';
+        if (typeof exitCode === 'number' && CURL_TLS_EXIT_CODES.has(exitCode)) {
+          throw new Error(`TLS verification failed (curl exit ${exitCode}): ${stderr}`.trim());
+        }
+        if (exitCode === 28) throw new Error('Request to the AAP controller timed out.');
+        throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+      }
+
+      const markerIndex = stdout.lastIndexOf(STATUS_MARKER);
+      const text = (markerIndex < 0 ? stdout : stdout.slice(0, markerIndex));
+      const statusCode = markerIndex < 0 ? 0 : Number(stdout.slice(markerIndex + STATUS_MARKER.length).trim());
+      let parsed: unknown;
+      try {
+        parsed = text.trim() ? JSON.parse(text) : {};
+      } catch {
+        parsed = { error: text.trim() || `HTTP ${statusCode}` };
+      }
+      if (statusCode >= 200 && statusCode < 300) return parsed;
+      const errorText = typeof parsed === 'object' && parsed && 'error' in parsed
+        ? String(parsed.error)
+        : `HTTP ${statusCode}`;
+      throw new Error(errorText);
+    } finally {
+      if (bundleDirectory) {
+        try {
+          rmSync(bundleDirectory, { recursive: true, force: true });
+        } catch {
+          // Best effort cleanup of the temporary CA bundle.
+        }
+      }
+    }
+  };
 }
 
 export interface ControllerSubscriptionStatus {

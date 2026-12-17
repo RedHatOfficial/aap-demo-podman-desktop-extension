@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import * as https from 'node:https';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -7,6 +8,9 @@ import {
   formatSubscriptionAttachmentError,
   requestControllerJson,
   withTlsRetry,
+  createCurlControllerRequester,
+  curlConfigQuote,
+  isTlsVerificationError,
 } from '../src/subscription-attach';
 
 vi.mock('node:https', () => ({ request: vi.fn() }));
@@ -255,5 +259,132 @@ describe('withTlsRetry', () => {
     const requester = withTlsRetry(async () => controller, async () => { throw tlsError(); });
     const error = await requester(controller, 'GET', '/x').catch(e => e as Error);
     expect(formatSubscriptionAttachmentError(error)).toContain('no ingress CA file found');
+  });
+});
+
+describe('createCurlControllerRequester', () => {
+  type Call = { command: string; args: string[]; input?: string };
+  const withCa = { ...controller, ca: ['-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----'], caFiles: ['/tmp/ca.crt'] };
+  const okOutput = (json: string, status = 200) => ({
+    exitCode: 0,
+    stdout: `${json}\n__AAP_DEMO_HTTP_STATUS__:${status}`,
+    stderr: '',
+  });
+  const makeExecutor = (respond: (call: Call) => unknown) => {
+    const calls: Call[] = [];
+    return {
+      calls,
+      run: async (command: string, args: readonly string[] = [], options?: { input?: string }) => {
+        const call = { command, args: [...args], input: options?.input };
+        calls.push(call);
+        const result = respond(call);
+        if (result instanceof Error) throw result;
+        return result as { exitCode: number; stdout: string; stderr: string };
+      },
+    };
+  };
+  const curlError = (exitCode: number | null, stderr: string, message = 'Command exited unsuccessfully: curl') =>
+    Object.assign(new Error(message), { exitCode, stderr, stdout: '' });
+  const env = {} as NodeJS.ProcessEnv;
+
+  it('keeps secrets off argv, passes --cacert and parses stdout JSON', async () => {
+    const executor = makeExecutor(() => okOutput('{"ok":true}'));
+    const request = createCurlControllerRequester(executor, '/usr/bin', env, vi.fn());
+    const result = await request(withCa, 'POST', '/api/x/', { a: 'b' });
+    expect(result).toEqual({ ok: true });
+    const call = executor.calls[0];
+    const argv = call.args.join(' ');
+    expect(argv).not.toContain('controller-password');
+    expect(argv).not.toMatch(/authorization|admin:/i);
+    expect(call.args).toContain('--max-time');
+    const caPath = call.args[call.args.indexOf('--cacert') + 1];
+    expect(caPath).toMatch(/\.crt$/);
+    expect(existsSync(caPath)).toBe(false);
+    expect(call.input).toContain('user = "admin:controller-password"');
+    expect(call.input).toContain('data-binary = "{\\"a\\":\\"b\\"}"');
+    expect(call.args.slice(-2)).toEqual(['-K', '-']);
+  });
+
+  it('writes a 0600 CA bundle while curl runs', async () => {
+    let mode = 0;
+    let contents = '';
+    const executor = makeExecutor(call => {
+      const caPath = call.args[call.args.indexOf('--cacert') + 1];
+      mode = statSync(caPath).mode & 0o777;
+      contents = readFileSync(caPath, 'utf8');
+      return okOutput('{}');
+    });
+    await createCurlControllerRequester(executor, '/usr/bin', env, vi.fn())(withCa, 'GET', '/a');
+    if (process.platform !== 'win32') expect(mode).toBe(0o600);
+    expect(contents).toContain('AAA');
+  });
+
+  it('escapes quotes, backslashes, dollars, spaces and newlines', () => {
+    expect(curlConfigQuote('a"b\\c $d e\nf\rg\th')).toBe('"a\\"b\\\\c $d e\\nf\\rg\\th"');
+    // Round trip using curl's documented unescaping.
+    const raw = 'p"w\\ $HOME `x`\nline2';
+    const unescaped = curlConfigQuote(raw).slice(1, -1).replace(/\\(.)/g, (_m, c: string) => (
+      { n: '\n', r: '\r', t: '\t', v: '\v' }[c] ?? c
+    ));
+    expect(unescaped).toBe(raw);
+  });
+
+  it('puts escaped passwords into the stdin config only', async () => {
+    const executor = makeExecutor(() => okOutput('{}'));
+    const password = 'p"w\\ $HOME\nx';
+    await createCurlControllerRequester(executor, '/usr/bin', env, vi.fn())(
+      { ...withCa, password }, 'GET', '/a',
+    );
+    expect(executor.calls[0].input).toContain('user = "admin:p\\"w\\\\ $HOME\\nx"');
+    expect(executor.calls[0].args.join('\n')).not.toContain('HOME');
+  });
+
+  it('surfaces non-2xx error bodies and HTTP status', async () => {
+    const bodyExec = makeExecutor(() => okOutput('{"error":"bad license"}', 400));
+    await expect(createCurlControllerRequester(bodyExec, '/usr/bin', env, vi.fn())(withCa, 'GET', '/a'))
+      .rejects.toThrow('bad license');
+    const statusExec = makeExecutor(() => okOutput('{"detail":"x"}', 401));
+    await expect(createCurlControllerRequester(statusExec, '/usr/bin', env, vi.fn())(withCa, 'GET', '/a'))
+      .rejects.toThrow('HTTP 401');
+    const textExec = makeExecutor(() => okOutput('Bad gateway', 502));
+    await expect(createCurlControllerRequester(textExec, '/usr/bin', env, vi.fn())(withCa, 'GET', '/a'))
+      .rejects.toThrow('Bad gateway');
+  });
+
+  it('reports timeouts', async () => {
+    const executor = makeExecutor(() => curlError(28, 'curl: (28) timed out'));
+    await expect(createCurlControllerRequester(executor, '/usr/bin', env, vi.fn())(withCa, 'GET', '/a'))
+      .rejects.toThrow(/timed out/);
+  });
+
+  it('falls back to the Node requester when curl is missing', async () => {
+    const fallback = vi.fn(async () => ({ via: 'node' }));
+    for (const error of [curlError(null, '', 'spawn curl ENOENT'), curlError(127, 'sh: curl: not found')]) {
+      const executor = makeExecutor(() => error);
+      expect(await createCurlControllerRequester(executor, '/usr/bin', env, fallback)(withCa, 'GET', '/a'))
+        .toEqual({ via: 'node' });
+    }
+    expect(fallback).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies curl exit 60 as TLS and retries once through withTlsRetry', async () => {
+    let attempts = 0;
+    const executor = makeExecutor(() => {
+      attempts += 1;
+      return attempts === 1
+        ? curlError(60, 'curl: (60) SSL certificate problem: unable to get local issuer certificate')
+        : okOutput('{"fine":1}');
+    });
+    const resolveFresh = vi.fn(async () => withCa);
+    const request = withTlsRetry(resolveFresh, createCurlControllerRequester(executor, '/usr/bin', env, vi.fn()));
+    expect(await request(withCa, 'GET', '/a')).toEqual({ fine: 1 });
+    expect(resolveFresh).toHaveBeenCalledTimes(1);
+
+    const failing = makeExecutor(() => curlError(60, 'curl: (60) SSL certificate problem: x'));
+    const failRequest = withTlsRetry(resolveFresh, createCurlControllerRequester(failing, '/usr/bin', env, vi.fn()));
+    const error = await failRequest(withCa, 'GET', '/a').catch(e => e);
+    expect(isTlsVerificationError(error)).toBe(true);
+    expect(formatSubscriptionAttachmentError(error)).toContain('/tmp/ca.crt');
+    expect(failing.calls).toHaveLength(2);
   });
 });
