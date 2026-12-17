@@ -31,6 +31,14 @@ const pythonPipxUpgradeArgs = [
   '--pip-args', '--only-binary=:all:', 'aap-demo',
 ].join(' ');
 
+const missingSubscriptionDeployOutput = [
+  'No valid subscription found - attempting automatic attachment...',
+  'Skipping Red Hat subscription configuration',
+  '(set REDHAT_SUBSCRIPTION_USERNAME and REDHAT_SUBSCRIPTION_PASSWORD to enable)',
+  'Deployment completed.',
+  '',
+].join('\n');
+
 function createCliExecutable(root: string): { executable: string; logFile: string } {
   const logFile = path.join(root, 'cli-calls.log');
   const executable = path.join(root, process.platform === 'win32' ? 'aap-demo.cmd' : 'aap-demo');
@@ -727,7 +735,7 @@ describe('extension activation', () => {
         };
       }
       if (args.includes('deploy')) {
-        return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+        return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     });
@@ -788,7 +796,7 @@ describe('extension activation', () => {
         return { exitCode: 0, stdout: '  --auto-attach-subscription  Use the saved OS keyring login', stderr: '' };
       }
       if (args.includes('status')) return { exitCode: 0, stdout: statusOutput, stderr: '' };
-      if (args.includes('deploy')) return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+      if (args.includes('deploy')) return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const subscriptions: Array<{ dispose?: () => void }> = [];
@@ -848,7 +856,7 @@ describe('extension activation', () => {
         };
       }
       if (args.includes('status')) return { exitCode: 0, stdout: statusOutput, stderr: '' };
-      if (args.includes('deploy')) return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+      if (args.includes('deploy')) return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const subscriptions: Array<{ dispose?: () => void }> = [];
@@ -898,7 +906,7 @@ describe('extension activation', () => {
     vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = []) => {
       if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
       if (args.includes('status')) return { exitCode: 0, stdout: statusOutput, stderr: '' };
-      if (args.includes('deploy')) return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+      if (args.includes('deploy')) return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const subscriptions: Array<{ dispose?: () => void }> = [];
@@ -962,7 +970,7 @@ describe('extension activation', () => {
           'Skipping Red Hat subscription configuration',
           '(set REDHAT_SUBSCRIPTION_USERNAME and REDHAT_SUBSCRIPTION_PASSWORD to enable)',
         ].join('\n'));
-        return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+        return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     });
@@ -995,7 +1003,7 @@ describe('extension activation', () => {
     }
   });
 
-  it('does not prompt again after a subscription attachment error', async () => {
+  it('offers to replace saved credentials after an attachment error, but only prompts when confirmed', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-attach-error-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
@@ -1029,7 +1037,7 @@ describe('extension activation', () => {
           'Skipping Red Hat subscription configuration',
           '(set REDHAT_SUBSCRIPTION_USERNAME and REDHAT_SUBSCRIPTION_PASSWORD to enable)',
         ].join('\n'));
-        return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+        return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     });
@@ -1040,10 +1048,95 @@ describe('extension activation', () => {
       await mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
 
       expect(subscriptionAttach.attachRedHatSubscription).toHaveBeenCalledTimes(1);
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('saved credentials failed'),
+        'Replace credentials',
+        'Cancel',
+      );
       expect(window.showInputBox).not.toHaveBeenCalled();
       expect(mockPodmanDesktopState.warningMessages).toContain(
         'Red Hat subscription attachment failed: self signed certificate in certificate chain',
       );
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it('retries the attachment with replacement credentials when the user confirms', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-replace-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const pullSecretPath = path.join(root, 'pull-secret.txt');
+    const subscriptionCredentialsFile = path.join(root, 'redhat-subscription-credentials');
+    writeFileSync(pullSecretPath, JSON.stringify({ auths: { 'registry.redhat.io': { auth: 'token' } } }));
+    writeFileSync(subscriptionCredentialsFile, "username: 'user@example.com'\npassword: 'old-password'\n");
+    process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE = subscriptionCredentialsFile;
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      pullSecretPath,
+      crcPath: path.join(root, 'missing-crc'),
+      openDashboardOnStartup: false,
+    };
+    subscriptionAttach.attachRedHatSubscription.mockRejectedValueOnce(new Error('401 invalid credentials'));
+    mockPodmanDesktopState.warningResponses.push('Replace credentials');
+    mockPodmanDesktopState.inputBoxResponses.push('new-user@example.com', 'new-password');
+    const statusOutput = [
+      'Cluster: running',
+      'AAP Deployments:',
+      '  https://aap.apps.example.test',
+      'Credentials:',
+      '  aap-operator: admin / controller-password',
+    ].join('\n');
+    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = []) => {
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
+      if (args.includes('status')) return { exitCode: 0, stdout: statusOutput, stderr: '' };
+      if (args.includes('deploy')) return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
+
+      expect(subscriptionAttach.attachRedHatSubscription).toHaveBeenCalledTimes(2);
+      expect(subscriptionAttach.attachRedHatSubscription).toHaveBeenLastCalledWith(expect.objectContaining({
+        subscription: { username: 'new-user@example.com', password: 'new-password' },
+      }));
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
+  it('does not contact the controller or prompt after a deploy that did not report a missing subscription', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-deploy-quiet-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const pullSecretPath = path.join(root, 'pull-secret.txt');
+    writeFileSync(pullSecretPath, JSON.stringify({ auths: { 'registry.redhat.io': { auth: 'token' } } }));
+    process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE = path.join(root, 'redhat-subscription-credentials');
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      pullSecretPath,
+      crcPath: path.join(root, 'missing-crc'),
+      openDashboardOnStartup: false,
+    };
+    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = []) => {
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
+      if (args.includes('status')) return { exitCode: 0, stdout: 'Cluster: running', stderr: '' };
+      if (args.includes('deploy')) return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
+
+      expect(subscriptionAttach.getControllerSubscriptionStatus).not.toHaveBeenCalled();
+      expect(subscriptionAttach.attachRedHatSubscription).not.toHaveBeenCalled();
+      expect(window.showInputBox).not.toHaveBeenCalled();
+      expect(mockPodmanDesktopState.warningMessages).toEqual([]);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
     }

@@ -507,17 +507,13 @@ describe('getAddonTogglePresentation', () => {
   it('checks the current AAP license before asking for Red Hat credentials', () => {
     expect(extensionSource).toContain('getControllerSubscriptionStatus(controller)');
     expect(extensionSource).toContain('if (currentSubscription.licensed)');
-    expect(extensionSource).toContain('if (!subscriptionCredentials)');
-    expect(extensionSource).toContain('if (!await offerSubscriptionCredentials())');
+    expect(extensionSource).toContain('runSubscriptionAttachFlow(');
     expect(extensionSource).not.toContain('ensureWindowsSubscriptionCredentials');
   });
 
-  it('does not request replacement credentials after an attachment error', () => {
-    const attachFailureBlock = extensionSource.slice(
-      extensionSource.indexOf("Red Hat subscription attachment failed"),
-      extensionSource.indexOf("await extensionApi.window.showInformationMessage(completionMessage);"),
+  it('only attaches after a deploy when the CLI reported a missing subscription', () => {
+    expect(extensionSource).toMatch(
+      /action === 'deploy' && containsMissingSubscriptionWarning\(`\$\{result\.stdout\}\\n\$\{result\.stderr\}`\)/,
     );
-
-    expect(attachFailureBlock).not.toContain('offerSubscriptionCredentials');
   });
 });

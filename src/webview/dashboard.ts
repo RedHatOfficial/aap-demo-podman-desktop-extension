@@ -1,3 +1,4 @@
+import { beginAddSubscription, endsAddSubscription, finishAddSubscription } from './subscription-ui';
 import type { AapDemoStatus } from '../status-parser';
 import type { PrerequisiteStatus } from '../prerequisites';
 import { isValidPullSecret } from '../pull-secret';
@@ -80,7 +81,7 @@ interface DashboardDeployPrerequisitesMessage {
 }
 
 interface DashboardCommandMessage {
-  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error' | 'addon-batch-result';
+  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error' | 'addon-batch-result' | 'attach-subscription-finished';
   action?: string;
   addon?: string;
   succeeded?: string[];
@@ -575,8 +576,7 @@ function renderStatus(
 }
 
 addSubscription?.addEventListener('click', () => {
-  addSubscription.disabled = true;
-  addSubscription.textContent = 'Adding subscription...';
+  beginAddSubscription(addSubscription);
   postToHost({ type: 'attach-subscription' });
 });
 
@@ -904,6 +904,8 @@ window.addEventListener('message', event => {
     appendOutput(message.text ?? '');
     return;
   }
+  if (addSubscription && endsAddSubscription(message)) finishAddSubscription(addSubscription);
+  if (message.type === 'attach-subscription-finished') return;
   if (message.type === 'addon-batch-result') {
     deployAllAddonsInProgress = false;
     if (latestAddonStatus) renderAddons(latestAddonStatus);

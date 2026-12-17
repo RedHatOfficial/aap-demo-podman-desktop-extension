@@ -51,6 +51,7 @@ import { pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates, type PrerequisiteStatus } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
+import { runSubscriptionAttachFlow, type OfferCredentialsOptions } from './subscription-flow';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
 import {
   mergeAvailableAddons,
@@ -167,9 +168,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     ? await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env)
     : undefined;
   settings.cliArgsPrefix = windowsAapDemoPythonPath ? ['-m', 'aap_demo'] : undefined;
+  // The Python CLI prefers ~/.config/aap-demo/pull-secret.txt; the legacy ~/.aap-demo
+  // location stays discoverable (see pullSecretCandidates) but new saves go here.
   const pullSecretFile = settings.pullSecretPath?.trim() || path.join(
     os.homedir(),
-    '.aap-demo',
+    '.config',
+    'aap-demo',
     'pull-secret.txt',
   );
   const configuredSubscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE?.trim();
@@ -342,9 +346,18 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       void postDashboardMessage({ type: 'pull-secret-request' });
     });
   };
-  const offerSubscriptionCredentials = async (): Promise<boolean> => {
+  const offerSubscriptionCredentials = async (
+    { replaceExisting = false, failure }: Partial<OfferCredentialsOptions> = {},
+  ): Promise<boolean> => {
     const existingCredentials = await loadSavedSubscriptionCredentials();
-    if (existingCredentials) {
+    if (existingCredentials && replaceExisting) {
+      const replace = await extensionApi.window.showWarningMessage(
+        `Attaching a Red Hat subscription with the saved credentials failed${failure ? `: ${failure}` : '.'}\nEnter new Red Hat credentials to replace them?`,
+        'Replace credentials',
+        'Cancel',
+      );
+      if (replace !== 'Replace credentials') return false;
+    } else if (existingCredentials) {
       const replace = await extensionApi.window.showWarningMessage(
         missingSubscriptionWarningMessage,
         'Replace credentials',
@@ -434,7 +447,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     };
     return controller;
   };
-  const attachSubscription = async (statusOutput?: string): Promise<string | undefined> => {
+  const attachSubscription = async (
+    statusOutput?: string,
+    { explicit = false }: { explicit?: boolean } = {},
+  ): Promise<string | undefined> => {
     const controller = await resolveSubscriptionController(statusOutput);
     const currentSubscription = await getControllerSubscriptionStatus(controller);
     if (currentSubscription.licensed) {
@@ -457,29 +473,24 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return `Red Hat subscription manifest attached${suffix}.`;
     }
 
-    let subscriptionCredentials = await loadSavedSubscriptionCredentials();
-    if (!subscriptionCredentials && await supportsAutoAttachSubscription()
-      && await service.hasSavedRedHatSubscriptionLogin()) {
-      return 'AAP has no attached subscription, but aap-demo has a saved Red Hat login. Check AAP Settings → Subscription to finish attaching one.';
-    }
-    if (!subscriptionCredentials) {
-      if (!await offerSubscriptionCredentials()) {
-        return 'Red Hat subscription attachment skipped because credentials were not saved.';
-      }
-      subscriptionCredentials = await loadSavedSubscriptionCredentials();
-    }
-    if (!subscriptionCredentials) {
-      return 'Red Hat subscription attachment skipped because credentials were not saved.';
-    }
-
-    const result = await attachRedHatSubscription({
-      controller,
-      subscription: subscriptionCredentials,
+    return runSubscriptionAttachFlow({
+      explicit,
+      loadSaved: loadSavedSubscriptionCredentials,
+      offerCredentials: offerSubscriptionCredentials,
+      hasCliSavedLogin: async () => await supportsAutoAttachSubscription()
+        && await service.hasSavedRedHatSubscriptionLogin(),
+      formatError: formatCommandError,
+      attachWith: async subscriptionCredentials => {
+        const result = await attachRedHatSubscription({
+          controller,
+          subscription: subscriptionCredentials,
+        });
+        const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
+        return result.status === 'already-attached'
+          ? `Red Hat subscription is already attached${suffix}.`
+          : `Red Hat subscription attached${suffix}.`;
+      },
     });
-    const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
-    return result.status === 'already-attached'
-      ? `Red Hat subscription is already attached${suffix}.`
-      : `Red Hat subscription attached${suffix}.`;
   };
   const getPrerequisites = async () => {
     const [resolvedPullSecretPath, pythonCli] = await Promise.all([
@@ -609,6 +620,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             process.env,
             enteredPullSecret.trim(),
           );
+          settings.resolvedPullSecretPath = pullSecretFile;
         } catch (error) {
           const message = formatCommandError(error);
           await postDashboardMessage({ type: 'command-error', action, message });
@@ -761,7 +773,9 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         stderr: result.stderr,
       });
       let completionMessage = `AAP Demo ${actionLabel} completed.`;
-      if (action === 'deploy') {
+      // Only recover when the CLI reported that it did not attach a subscription itself;
+      // otherwise a successful deploy must not trigger prompts or controller calls.
+      if (action === 'deploy' && containsMissingSubscriptionWarning(`${result.stdout}\n${result.stderr}`)) {
         try {
           const subscriptionMessage = await attachSubscription(result.stdout);
           if (subscriptionMessage) {
@@ -1383,7 +1397,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           }
         } else if (message.type === 'attach-subscription') {
           try {
-            const subscriptionMessage = await attachSubscription();
+            const subscriptionMessage = await attachSubscription(undefined, { explicit: true });
             if (subscriptionMessage) {
               const skipped = subscriptionMessage.includes('attachment skipped');
               await postDashboardMessage({
@@ -1407,6 +1421,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             await extensionApi.window.showWarningMessage(
               `Red Hat subscription attachment failed: ${messageText}`,
             );
+          } finally {
+            await postDashboardMessage({ type: 'attach-subscription-finished' });
           }
           await runAction('status');
         } else if (message.type === 'copy-text') {
