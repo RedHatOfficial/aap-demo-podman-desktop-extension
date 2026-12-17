@@ -75,6 +75,7 @@ import {
   attachRedHatSubscriptionManifest,
   formatSubscriptionAttachmentError,
   getControllerSubscriptionStatus,
+  withTlsRetry,
 } from './subscription-attach';
 import { cleanTerminalOutput } from './terminal-output';
 
@@ -449,10 +450,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return false;
     }
   };
-  const resolveSubscriptionController = async (statusOutput?: string) => {
-    let status = parseStatusOutput(statusOutput ?? '');
-    if (!status.routes[0] || !status.credentials[0] || !status.ingressCaFile) {
-      const currentStatus = parseStatusOutput((await service.run('status')).stdout);
+  const resolveSubscriptionController = async (statusOutput?: string, { fresh = false } = {}) => {
+    let status = parseStatusOutput(fresh ? '' : statusOutput ?? '');
+    if (fresh || !status.routes[0] || !status.credentials[0] || !status.ingressCaFile) {
+      const currentStatus = parseStatusOutput((await service.run('status', undefined, undefined, fresh)).stdout);
       status = {
         ...status,
         routes: status.routes.length ? status.routes : currentStatus.routes,
@@ -473,28 +474,34 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     ].filter((candidate, index, candidates): candidate is string => (
       Boolean(candidate) && candidates.indexOf(candidate) === index
     ));
-    let ingressCa: string | undefined;
+    // Trust every readable CA so a stale first candidate cannot mask a valid later one.
+    const caFiles: string[] = [];
+    const caContents: string[] = [];
     for (const candidate of ingressCaCandidates) {
       const contents = await readHostFile(runner, candidate, settings.pathValue, process.env);
-      if (contents?.includes('-----BEGIN CERTIFICATE-----')) {
-        ingressCa = contents;
-        break;
+      if (contents?.includes('-----BEGIN CERTIFICATE-----') && !caContents.includes(contents)) {
+        caFiles.push(candidate);
+        caContents.push(contents);
       }
     }
-    const controller = {
+    return {
       url: controllerUrl,
       username: controllerCredentials.username,
       password: controllerCredentials.password,
-      ...(ingressCa ? { ca: ingressCa } : {}),
+      ...(caContents.length ? { ca: caContents } : {}),
+      caFiles,
     };
-    return controller;
   };
+  const subscriptionRequester = (statusOutput?: string) => withTlsRetry(
+    () => resolveSubscriptionController(statusOutput, { fresh: true }),
+  );
   const attachSubscription = async (
     statusOutput?: string,
     { explicit = false }: { explicit?: boolean } = {},
   ): Promise<string | undefined> => {
     const controller = await resolveSubscriptionController(statusOutput);
-    const currentSubscription = await getControllerSubscriptionStatus(controller);
+    const requestJson = subscriptionRequester(statusOutput);
+    const currentSubscription = await getControllerSubscriptionStatus(controller, requestJson);
     if (currentSubscription.licensed) {
       const suffix = currentSubscription.subscriptionName ? ` (${currentSubscription.subscriptionName})` : '';
       return `Red Hat subscription is already attached${suffix}.`;
@@ -510,7 +517,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       if (!manifest) {
         throw new Error(`Could not read the subscription manifest file: ${subscriptionManifestPath}`);
       }
-      const result = await attachRedHatSubscriptionManifest({ controller, manifest });
+      const result = await attachRedHatSubscriptionManifest({ controller, manifest, requestJson });
       const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
       return `Red Hat subscription manifest attached${suffix}.`;
     }
@@ -521,11 +528,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       offerCredentials: offerSubscriptionCredentials,
       hasCliSavedLogin: async () => await supportsAutoAttachSubscription()
         && await service.hasSavedRedHatSubscriptionLogin(),
-      formatError: formatCommandError,
+      formatError: formatSubscriptionAttachmentError,
       attachWith: async subscriptionCredentials => {
         const result = await attachRedHatSubscription({
           controller,
           subscription: subscriptionCredentials,
+          requestJson,
         });
         const suffix = result.subscriptionName ? ` (${result.subscriptionName})` : '';
         return result.status === 'already-attached'
@@ -824,7 +832,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               currentSubscriptionStatus = undefined;
               try {
                 const controller = await resolveSubscriptionController(result.stdout);
-                const subscription = await getControllerSubscriptionStatus(controller);
+                const subscription = await getControllerSubscriptionStatus(
+                  controller,
+                  subscriptionRequester(result.stdout),
+                );
                 currentSubscriptionStatus = {
                   licensed: subscription.licensed,
                   ...(subscription.subscriptionName ? { name: subscription.subscriptionName } : {}),
@@ -894,7 +905,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             });
           }
         } catch (error) {
-          const message = formatCommandError(error);
+          const message = formatSubscriptionAttachmentError(error);
           await postDashboardMessage({
             type: 'command-output',
             stream: 'stderr',
@@ -924,7 +935,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               return;
             }
           } catch (subscriptionError) {
-            console.warn(`[aap-demo] Subscription recovery failed: ${formatCommandError(subscriptionError)}`);
+            console.warn(`[aap-demo] Subscription recovery failed: ${formatSubscriptionAttachmentError(subscriptionError)}`);
           }
         }
       }
@@ -1540,7 +1551,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               }
             }
           } catch (error) {
-            const messageText = formatCommandError(error);
+            const messageText = formatSubscriptionAttachmentError(error);
             await postDashboardMessage({
               type: 'command-error',
               action: 'attach-subscription',

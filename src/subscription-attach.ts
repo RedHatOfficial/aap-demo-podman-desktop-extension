@@ -5,7 +5,9 @@ export interface ControllerCredentials {
   url: string;
   username: string;
   password: string;
-  ca?: string;
+  ca?: string | string[];
+  /** Paths of the CA files that were loaded into `ca`; diagnostic only. */
+  caFiles?: string[];
 }
 
 export interface AttachRedHatSubscriptionOptions {
@@ -72,9 +74,49 @@ function normalizeControllerUrl(url: string): URL {
   return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
 }
 
+const TLS_ERROR_PATTERN = /self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain|unable to get (?:local )?issuer certificate|CERT_/i;
+
+export function isTlsVerificationError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+  return TLS_ERROR_PATTERN.test(message) || TLS_ERROR_PATTERN.test(code);
+}
+
+export function describeControllerCa(controller: ControllerCredentials): string {
+  return controller.caFiles?.length
+    ? `CA file(s) loaded: ${controller.caFiles.join(', ')}`
+    : 'no ingress CA file found';
+}
+
+/**
+ * Wraps a requester so a TLS verification failure re-resolves the controller
+ * (fresh status and CA files) and retries the request exactly once. A second
+ * TLS failure reports which CA files were loaded. Other errors are not retried.
+ */
+export function withTlsRetry(
+  resolveFresh: () => Promise<ControllerCredentials>,
+  requestJson: JsonRequester = requestControllerJson,
+): JsonRequester {
+  return async (controller, method, path, body) => {
+    try {
+      return await requestJson(controller, method, path, body);
+    } catch (error) {
+      if (!isTlsVerificationError(error)) throw error;
+      const fresh = await resolveFresh();
+      try {
+        return await requestJson(fresh, method, path, body);
+      } catch (retryError) {
+        if (!isTlsVerificationError(retryError)) throw retryError;
+        const message = retryError instanceof Error ? retryError.message : String(retryError);
+        throw new Error(`${message} (${describeControllerCa(fresh)})`);
+      }
+    }
+  };
+}
+
 export function formatSubscriptionAttachmentError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (/self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain/i.test(message)) {
+  if (isTlsVerificationError(error)) {
     return [
       'Podman Desktop could not verify AAP’s TLS certificate while checking the subscription.',
       'The CRC ingress CA may be stale or unavailable to the extension. Refresh AAP Demo status and retry; if it persists, rerun Deploy to refresh the ingress CA.',

@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   attachRedHatSubscription,
   getControllerSubscriptionStatus,
+  formatSubscriptionAttachmentError,
   requestControllerJson,
+  withTlsRetry,
 } from '../src/subscription-attach';
 
 vi.mock('node:https', () => ({ request: vi.fn() }));
@@ -183,4 +185,75 @@ describe('requestControllerJson', () => {
     }
   });
 
+  it('passes every CA candidate to Node as an array', async () => {
+    const cas = ['-----BEGIN CERTIFICATE-----\nstale\n-----END CERTIFICATE-----', '-----BEGIN CERTIFICATE-----\nfresh\n-----END CERTIFICATE-----'];
+    const response = Object.assign(new EventEmitter(), { statusCode: 200, statusMessage: 'OK' });
+    let callback: (response: unknown) => void = () => undefined;
+    const request = Object.assign(new EventEmitter(), {
+      write: vi.fn(),
+      end: vi.fn(() => {
+        callback(response as never);
+        response.emit('data', Buffer.from('{}'));
+        response.emit('end');
+      }),
+    });
+    const httpsRequest = vi.mocked(https.request);
+    httpsRequest.mockImplementation(((...args: unknown[]) => {
+      callback = args[2] as (response: unknown) => void;
+      return request as never;
+    }) as never);
+    try {
+      await requestControllerJson({ ...controller, ca: cas }, 'GET', '/x');
+      expect(httpsRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ ca: cas, rejectUnauthorized: true }),
+        expect.any(Function),
+      );
+    } finally {
+      httpsRequest.mockReset();
+    }
+  });
+});
+
+describe('withTlsRetry', () => {
+  const tlsError = () => new Error('self signed certificate in certificate chain');
+  const stale = { ...controller, ca: ['stale'], caFiles: ['/old.crt'] };
+  const fresh = { ...controller, ca: ['stale', 'valid'], caFiles: ['/old.crt', '/new.crt'] };
+
+  it('retries once with a freshly resolved controller after a TLS error', async () => {
+    const resolveFresh = vi.fn(async () => fresh);
+    const seen: unknown[] = [];
+    const requester = withTlsRetry(resolveFresh, async (c) => {
+      seen.push(c.ca);
+      if (!(c.ca as string[]).includes('valid')) throw tlsError();
+      return { ok: true };
+    });
+    await expect(requester(stale, 'GET', '/x')).resolves.toEqual({ ok: true });
+    expect(resolveFresh).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([['stale'], ['stale', 'valid']]);
+  });
+
+  it('does not retry non-TLS errors', async () => {
+    const resolveFresh = vi.fn(async () => fresh);
+    const base = vi.fn(async () => { throw new Error('HTTP 401'); });
+    await expect(withTlsRetry(resolveFresh, base)(stale, 'GET', '/x')).rejects.toThrow('HTTP 401');
+    expect(resolveFresh).not.toHaveBeenCalled();
+    expect(base).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries only once and reports the loaded CA files', async () => {
+    const base = vi.fn(async () => { throw tlsError(); });
+    const requester = withTlsRetry(async () => fresh, base);
+    const error = await requester(stale, 'GET', '/x').catch(e => e as Error);
+    expect(base).toHaveBeenCalledTimes(2);
+    const text = formatSubscriptionAttachmentError(error);
+    expect(text).toContain('/old.crt, /new.crt');
+    expect(text).not.toContain('controller-password');
+  });
+
+  it('reports a missing CA file', async () => {
+    const requester = withTlsRetry(async () => controller, async () => { throw tlsError(); });
+    const error = await requester(controller, 'GET', '/x').catch(e => e as Error);
+    expect(formatSubscriptionAttachmentError(error)).toContain('no ingress CA file found');
+  });
 });

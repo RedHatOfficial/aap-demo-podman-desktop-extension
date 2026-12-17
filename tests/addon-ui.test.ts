@@ -509,7 +509,7 @@ describe('getAddonTogglePresentation', () => {
   });
 
   it('checks the current AAP license before asking for Red Hat credentials', () => {
-    expect(extensionSource).toContain('getControllerSubscriptionStatus(controller)');
+    expect(extensionSource).toContain('getControllerSubscriptionStatus(controller, requestJson)');
     expect(extensionSource).toContain('if (currentSubscription.licensed)');
     expect(extensionSource).toContain('runSubscriptionAttachFlow(');
     expect(extensionSource).not.toContain('ensureWindowsSubscriptionCredentials');

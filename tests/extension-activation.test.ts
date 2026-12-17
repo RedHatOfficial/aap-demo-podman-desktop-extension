@@ -22,7 +22,10 @@ const subscriptionAttach = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock('../src/subscription-attach', () => subscriptionAttach);
+vi.mock('../src/subscription-attach', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/subscription-attach')>(),
+  ...subscriptionAttach,
+}));
 
 const temporaryRoots: string[] = [];
 const originalSubscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE;
@@ -814,8 +817,8 @@ describe('extension activation', () => {
         url: 'https://aap.apps.example.test',
         username: 'admin',
         password: 'controller-password',
-        ca,
-      }));
+        ca: expect.arrayContaining([ca]),
+      }), expect.any(Function));
       expect(subscriptionAttach.attachRedHatSubscription).not.toHaveBeenCalled();
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
@@ -920,7 +923,7 @@ describe('extension activation', () => {
           url: 'https://aap.apps.example.test',
           username: 'admin',
           password: 'controller-password',
-          ca,
+          ca: expect.arrayContaining([ca]),
         }),
       }));
       expect(window.showInputBox).not.toHaveBeenCalled();
@@ -1054,8 +1057,8 @@ describe('extension activation', () => {
         'Cancel',
       );
       expect(window.showInputBox).not.toHaveBeenCalled();
-      expect(mockPodmanDesktopState.warningMessages).toContain(
-        'Red Hat subscription attachment failed: self signed certificate in certificate chain',
+      expect(mockPodmanDesktopState.warningMessages).toContainEqual(
+        expect.stringContaining('Red Hat subscription attachment failed: Podman Desktop could not verify'),
       );
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();

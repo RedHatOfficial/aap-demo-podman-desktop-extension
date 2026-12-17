@@ -156,6 +156,7 @@ export class AapDemoService {
     action: AapDemoAction,
     idleState?: boolean,
     options?: CommandRunnerOptions,
+    forceFresh = false,
   ): Promise<CommandResult> {
     const args = action === 'idle'
       ? ['idle', String(idleState ?? true)]
@@ -164,7 +165,7 @@ export class AapDemoService {
     const optionsWithSettings = this.withSettings(
       options,
       !windowsDeploy && action !== 'trust-ca' && action !== 'repair',
-      CACHE_BYPASS_ACTIONS.has(action),
+      forceFresh || CACHE_BYPASS_ACTIONS.has(action),
     );
     const command = this.resolveCliCommand(optionsWithSettings?.env);
 
