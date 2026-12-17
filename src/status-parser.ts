@@ -22,6 +22,8 @@ export interface AapDemoStatus {
     name?: string;
   };
   routes: string[];
+  /** true/false from the "AAP Deployments" section; undefined when it cannot be determined. */
+  aapDeployed?: boolean;
   credentials: Array<{
     namespace: string;
     username: string;
@@ -99,6 +101,8 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     addons: [],
   };
   let section: 'routes' | 'credentials' | 'addons' | 'tls' | undefined;
+  let sawDeployments = false;
+  let sawDeploymentUrl = false;
   let systemTrust: IngressCaTrustState | undefined;
   let browserTrust: IngressCaTrustState | undefined;
 
@@ -109,6 +113,7 @@ export function parseStatusOutput(output: string): AapDemoStatus {
 
     if (trimmed === 'AAP Deployments:') {
       section = 'routes';
+      sawDeployments = true;
       continue;
     }
     if (trimmed === 'Credentials:') {
@@ -167,6 +172,7 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     const kubeconfig = trimmed.match(/^Kubeconfig:\s*(.+)$/);
     if (kubeconfig) status.kubeconfig = kubeconfig[1];
 
+    if (section === 'routes' && /^https?:\/\//.test(trimmed)) sawDeploymentUrl = true;
     if (section === 'routes' && /^https?:\/\//.test(trimmed) && !isMcpRoute(trimmed)) {
       status.routes.push(trimmed);
       continue;
@@ -198,6 +204,7 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     }
   }
 
+  if (sawDeployments) status.aapDeployed = sawDeploymentUrl;
   const ingressCaTrust = combineTrustStates([systemTrust, browserTrust]);
   if (ingressCaTrust) status.ingressCaTrust = ingressCaTrust;
   return status;

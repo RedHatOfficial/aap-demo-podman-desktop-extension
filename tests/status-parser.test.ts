@@ -33,6 +33,7 @@ describe('parseStatusOutput', () => {
       ingressCaTrust: 'not-trusted',
       kubeconfig: '~/.local/state/aap-demo/kubeconfig.microshift',
       routes: ['https://aap.apps.example.test'],
+      aapDeployed: true,
       credentials: [{ namespace: 'aap-operator', username: 'admin', password: 'example' }],
       addons: [{ name: 'mcp-server', state: 'enabled' }, { name: 'ao', state: 'disabled' }],
     });
@@ -78,6 +79,7 @@ Addons:
       cluster: { state: 'running', name: 'crc-microshift' },
       kubeconfig: '/Users/example/.aap-demo/kubeconfig.microshift',
       routes: ['https://aap-aap-operator.apps.127.0.0.1.nip.io'],
+      aapDeployed: true,
       credentials: [{ namespace: 'aap-operator', username: 'admin', password: 'sample-value' }], // pragma: allowlist secret
       addons: [
         { name: 'mcp-server', state: 'enabled' },
@@ -168,5 +170,56 @@ describe('available add-on output', () => {
       { name: 'keycloak', state: 'disabled' },
       { name: 'monitoring', state: 'disabled' },
     ]);
+  });
+
+  describe('aapDeployed', () => {
+    const notDeployed = `Infra:       OpenShift Local (CRC)
+Cluster:     running (crc-microshift)
+MicroShift:  4.22.13
+TLS:
+---
+  Ingress CA file: /tmp/ca.crt
+  System trust:      trusted
+  Browser trust:     trusted (macOS keychain)
+Kubeconfig:  ~/.aap-demo/kubeconfig.microshift
+
+Namespaces:
+-----------
+  nfs-storage                    2/2 pods
+
+AAP Deployments:
+----------------
+  (no routes found)
+
+Addons:
+-------
+  monitoring      disabled
+  ao              disabled
+`;
+
+    it('is false when the cluster runs but no AAP routes exist', () => {
+      const status = parseStatusOutput(notDeployed);
+      expect(status.cluster.state).toBe('running');
+      expect(status.aapDeployed).toBe(false);
+      expect(status.routes).toEqual([]);
+    });
+
+    it('is true when AAP routes are listed', () => {
+      const status = parseStatusOutput(notDeployed.replace(
+        '(no routes found)',
+        'https://aap-aap-operator.apps.127.0.0.1.nip.io',
+      ));
+      expect(status.aapDeployed).toBe(true);
+    });
+
+    it('is true when only an MCP route is listed', () => {
+      const status = parseStatusOutput('AAP Deployments:\n  https://mcp-server.apps.example.test/mcp');
+      expect(status.aapDeployed).toBe(true);
+    });
+
+    it('is undefined for a stopped cluster or output without the section', () => {
+      expect(parseStatusOutput('Cluster: stopped\nStart with: crc start').aapDeployed).toBeUndefined();
+      expect(parseStatusOutput('Cluster: running (x)').aapDeployed).toBeUndefined();
+    });
   });
 });

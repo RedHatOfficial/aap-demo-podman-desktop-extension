@@ -21,6 +21,8 @@
       .status-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
       .status-state { display: flex; align-items: center; gap: 10px; font-size: 1.15rem; font-weight: 650; }
       .status-dot { width: 11px; height: 11px; border-radius: 50%; background: #8993a0; }
+      .aap-note { margin: 4px 0; padding: 2px 8px; border-radius: 4px; color: #d29922; background: rgba(210, 153, 34, 0.12); border: 1px solid rgba(210, 153, 34, 0.4); font-weight: 600; }
+      .aap-note[hidden] { display: none; }
       .status-dot.running { background: #3fb950; }
       .status-dot.stopped { background: #d29922; }
       .status-dot.not-running, .status-dot.error { background: #f85149; }
@@ -104,6 +106,7 @@
         <div class="status-header">
           <div>
             <div class="status-state"><span class="status-dot" id="status-dot"></span><span id="status-state">Unknown</span></div>
+            <p class="aap-note" id="aap-not-deployed" role="status" hidden></p>
             <p class="muted" id="status-summary">Waiting for status...</p>
           </div>
           <span class="muted" id="last-updated">Not updated</span>

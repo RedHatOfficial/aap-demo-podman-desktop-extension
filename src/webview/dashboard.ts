@@ -1,4 +1,5 @@
 import { beginAddSubscription, endsAddSubscription, finishAddSubscription } from './subscription-ui';
+import { aapNotDeployedMessage, addonBlockedTitle } from './deploy-ui';
 import type { AapDemoStatus } from '../status-parser';
 import type { PrerequisiteStatus } from '../prerequisites';
 import { isValidPullSecret } from '../pull-secret';
@@ -123,6 +124,7 @@ const outputVisibility = new CommandOutputVisibility(
 );
 const statusSummary = document.querySelector<HTMLParagraphElement>('#status-summary');
 const statusState = document.querySelector<HTMLSpanElement>('#status-state');
+const aapNotDeployedNote = document.querySelector<HTMLElement>('#aap-not-deployed');
 const statusDot = document.querySelector<HTMLSpanElement>('#status-dot');
 const lastUpdated = document.querySelector<HTMLSpanElement>('#last-updated');
 const microshiftVersion = document.querySelector<HTMLParagraphElement>('#microshift-version');
@@ -521,6 +523,8 @@ function clearBatchState(): void {
 function renderAddons(status: AapDemoStatus): void {
   latestAddonStatus = status;
   refreshLifecycleButtons();
+  const aapBlockedTitle = addonBlockedTitle(status);
+  const aapBlocked = aapBlockedTitle !== undefined;
   const lifecycleBusy = lifecyclePending.action !== undefined;
   const addonsToDeploy = getAddonsToDeploy(status.addons);
   const includesAo = addonsToDeploy.includes('ao');
@@ -530,7 +534,10 @@ function renderAddons(status: AapDemoStatus): void {
     deployAllAddonsButton.disabled = deployAllAddonsInProgress
       || lifecycleBusy
       || pendingAddons.size > 0
+      || aapBlocked
       || (includesAo && !addonBulkAoProvider?.value);
+    if (aapBlockedTitle) deployAllAddonsButton.title = aapBlockedTitle;
+    else deployAllAddonsButton.removeAttribute('title');
     deployAllAddonsButton.textContent = deployAllAddonsInProgress
       ? 'Deploying add-ons...'
       : 'Deploy all add-ons';
@@ -567,7 +574,8 @@ function renderAddons(status: AapDemoStatus): void {
         const button = document.createElement('button');
         button.className = 'small primary';
         button.textContent = choice.label;
-        button.disabled = deployAllAddonsInProgress || lifecycleBusy;
+        button.disabled = deployAllAddonsInProgress || lifecycleBusy || aapBlocked;
+        if (aapBlockedTitle) button.title = aapBlockedTitle;
         button.addEventListener('click', () => {
           if (deployAllAddonsInProgress || lifecycleBusy || pendingAddons.has('ao')) return;
           pendingAddons.add('ao');
@@ -594,7 +602,8 @@ function renderAddons(status: AapDemoStatus): void {
       const button = document.createElement('button');
       button.className = presentation.className;
       button.textContent = presentation.label;
-      button.disabled = deployAllAddonsInProgress || lifecycleBusy;
+      button.disabled = deployAllAddonsInProgress || lifecycleBusy || aapBlocked;
+        if (aapBlockedTitle) button.title = aapBlockedTitle;
       button.setAttribute('aria-label', presentation.ariaLabel);
       button.addEventListener('click', () => {
         if (deployAllAddonsInProgress || lifecyclePending.action || pendingAddons.has(addon.name)) return;
@@ -629,6 +638,11 @@ function renderStatus(
   if (aapOperatorVersion) aapOperatorVersion.textContent = `AAP operator version: ${status.aapOperatorVersion ?? 'unknown'}`;
   if (kubeconfig) kubeconfig.textContent = `Kubeconfig: ${status.kubeconfig ?? 'unknown'}`;
   if (toolVersion) toolVersion.textContent = `CLI: ${status.toolVersion ?? 'unknown'}`;
+  if (aapNotDeployedNote) {
+    const message = aapNotDeployedMessage(status);
+    aapNotDeployedNote.textContent = message ?? '';
+    aapNotDeployedNote.hidden = !message;
+  }
   renderRoutes(status);
   renderCredentials(status);
   if (addSubscription) {
