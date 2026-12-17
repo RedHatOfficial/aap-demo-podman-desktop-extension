@@ -1048,4 +1048,36 @@ describe('extension activation', () => {
       for (const subscription of subscriptions) subscription.dispose?.();
     }
   });
+
+  it('passes a pull secret found at the legacy location to the CLI when no path is configured', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-legacy-secret-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const legacy = path.join(root, '.aap-demo', 'pull-secret.txt');
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, JSON.stringify({ auths: { 'registry.redhat.io': { auth: 'token' } } }));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      crcPath: path.join(root, 'missing-crc'),
+      openDashboardOnStartup: false,
+    };
+    const runSpy = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = []) => {
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
+      if (args.includes('status')) return { exitCode: 0, stdout: 'Cluster: stopped', stderr: '' };
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
+
+      const deployCall = runSpy.mock.calls.find(([, args]) => args?.includes('deploy') && !args.includes('--help'));
+      expect(deployCall?.[2]?.env?.AAP_DEMO_PULL_SECRET).toBe(legacy);
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
 });

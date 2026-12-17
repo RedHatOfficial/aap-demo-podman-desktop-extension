@@ -22,6 +22,8 @@ export interface AapDemoSettings {
   cpus?: number;
   environment?: NodeJS.ProcessEnv;
   pullSecretPath?: string;
+  /** Path of a valid pull secret discovered by the extension; used when pullSecretPath is not configured. */
+  resolvedPullSecretPath?: string;
   skipCache?: boolean;
   memory?: number;
   pathValue?: string;
@@ -298,8 +300,9 @@ export class AapDemoService {
     if (skipInteractiveTrustSetup) {
       configuredEnvironment.AAP_DEMO_TRUST_CA = 'false';
     }
-    if (this.settings.pullSecretPath) {
-      configuredEnvironment.AAP_DEMO_PULL_SECRET = this.settings.pullSecretPath;
+    const pullSecret = this.settings.pullSecretPath?.trim() || this.settings.resolvedPullSecretPath;
+    if (pullSecret) {
+      configuredEnvironment.AAP_DEMO_PULL_SECRET = pullSecret;
     }
     if (this.settings.cpus) {
       configuredEnvironment.CRC_CPUS = String(this.settings.cpus);

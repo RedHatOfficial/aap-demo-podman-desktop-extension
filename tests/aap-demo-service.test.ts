@@ -372,6 +372,22 @@ describe('AapDemoService', () => {
     expect(executor.calls[0]?.options?.env?.PULL_SECRET_PATH).toBeUndefined();
   });
 
+  it('passes the discovered pull secret when no path is configured, and prefers the setting', async () => {
+    const executor = new RecordingExecutor();
+    const discovered = new AapDemoService(executor, 'aap-demo', {
+      resolvedPullSecretPath: '/home/test/.aap-demo/pull-secret.txt',
+    });
+    await discovered.run('deploy');
+    expect(executor.calls[0]?.options?.env?.AAP_DEMO_PULL_SECRET).toBe('/home/test/.aap-demo/pull-secret.txt');
+
+    const configured = new AapDemoService(executor, 'aap-demo', {
+      pullSecretPath: '/custom/secret.txt',
+      resolvedPullSecretPath: '/home/test/.aap-demo/pull-secret.txt',
+    });
+    await configured.run('deploy');
+    expect(executor.calls[1]?.options?.env?.AAP_DEMO_PULL_SECRET).toBe('/custom/secret.txt');
+  });
+
   it('passes the external model API key in the native CLI environment', async () => {
     const executor = new RecordingExecutor();
     const service = new AapDemoService(executor);

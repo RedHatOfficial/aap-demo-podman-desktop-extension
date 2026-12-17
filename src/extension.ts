@@ -253,8 +253,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   const findValidPullSecret = async (): Promise<string | undefined> => {
     for (const candidate of pullSecretCandidates(settings.pullSecretPath)) {
       const contents = await readHostFile(runner, candidate, settings.pathValue, process.env);
-      if (contents && isValidPullSecret(contents)) return candidate;
+      if (contents && isValidPullSecret(contents)) {
+        settings.resolvedPullSecretPath = candidate;
+        return candidate;
+      }
     }
+    settings.resolvedPullSecretPath = undefined;
     return undefined;
   };
   const resolveCliPath = (): string => process.env.FLATPAK_ID
