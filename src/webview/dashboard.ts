@@ -3,6 +3,7 @@ import { aapNotDeployedMessage, addonBlockedTitle } from './deploy-ui';
 import type { AapDemoStatus } from '../status-parser';
 import type { PrerequisiteStatus } from '../prerequisites';
 import { isValidPullSecret } from '../pull-secret';
+import { nextFocusIndex, passwordInputType, validateSubscriptionCredentials } from './credentials-ui';
 import {
   findKeycloakConsoleUrl,
   isDashboardCopyResultMessage,
@@ -87,6 +88,12 @@ interface DashboardPahTokenRequestMessage {
   type: 'pah-token-request';
 }
 
+interface DashboardSubscriptionCredentialsRequestMessage {
+  type: 'subscription-credentials-request';
+  requestId: string;
+  failure?: string;
+}
+
 interface DashboardPullSecretRequestMessage {
   type: 'pull-secret-request';
 }
@@ -158,6 +165,15 @@ const pahTokenError = document.querySelector<HTMLParagraphElement>('#pah-token-e
 const pahTokenCancel = document.querySelector<HTMLButtonElement>('#pah-token-cancel');
 const pahTokenSave = document.querySelector<HTMLButtonElement>('#pah-token-save');
 const pahTokenLink = document.querySelector<HTMLAnchorElement>('#pah-token-link');
+const credentialsDialog = document.querySelector<HTMLDivElement>('#subscription-credentials-dialog');
+const credentialsUsername = document.querySelector<HTMLInputElement>('#subscription-username');
+const credentialsPassword = document.querySelector<HTMLInputElement>('#subscription-password');
+const credentialsShowPassword = document.querySelector<HTMLInputElement>('#subscription-show-password');
+const credentialsError = document.querySelector<HTMLParagraphElement>('#subscription-credentials-error');
+const credentialsFailure = document.querySelector<HTMLParagraphElement>('#subscription-credentials-failure');
+const credentialsCancel = document.querySelector<HTMLButtonElement>('#subscription-credentials-cancel');
+const credentialsSave = document.querySelector<HTMLButtonElement>('#subscription-credentials-save');
+let credentialsRequestId: string | undefined;
 const pullSecretDialog = document.querySelector<HTMLDivElement>('#pull-secret-dialog');
 const pullSecretInput = document.querySelector<HTMLTextAreaElement>('#pull-secret-input');
 const pullSecretError = document.querySelector<HTMLParagraphElement>('#pull-secret-error');
@@ -307,6 +323,78 @@ function showPullSecretDialog(): void {
   pullSecretDialog.hidden = false;
   pullSecretInput.focus();
 }
+
+function closeCredentialsDialog(submit: boolean): void {
+  const requestId = credentialsRequestId;
+  const username = credentialsUsername?.value ?? '';
+  const password = credentialsPassword?.value ?? '';
+  credentialsRequestId = undefined;
+  if (credentialsDialog) credentialsDialog.hidden = true;
+  if (credentialsError) credentialsError.textContent = '';
+  if (credentialsFailure) {
+    credentialsFailure.textContent = '';
+    credentialsFailure.hidden = true;
+  }
+  if (credentialsUsername) credentialsUsername.value = '';
+  if (credentialsPassword) {
+    credentialsPassword.value = '';
+    credentialsPassword.type = passwordInputType(false);
+  }
+  if (credentialsShowPassword) credentialsShowPassword.checked = false;
+  if (!requestId) return;
+  postToHost({
+    type: 'subscription-credentials-response',
+    requestId,
+    ...(submit ? { username: username.trim(), password } : {}),
+  });
+}
+
+function showCredentialsDialog(requestId: string, failure?: string): void {
+  if (!credentialsDialog || !credentialsUsername) return;
+  credentialsRequestId = requestId;
+  if (credentialsFailure) {
+    credentialsFailure.textContent = failure ?? '';
+    credentialsFailure.hidden = !failure;
+  }
+  credentialsDialog.hidden = false;
+  credentialsUsername.focus();
+}
+
+function submitCredentialsDialog(): void {
+  const username = credentialsUsername?.value ?? '';
+  const password = credentialsPassword?.value ?? '';
+  const error = validateSubscriptionCredentials(username, password);
+  if (error) {
+    if (credentialsError) credentialsError.textContent = error;
+    (username.trim() ? credentialsPassword : credentialsUsername)?.focus();
+    return;
+  }
+  closeCredentialsDialog(true);
+}
+
+credentialsCancel?.addEventListener('click', () => closeCredentialsDialog(false));
+credentialsSave?.addEventListener('click', submitCredentialsDialog);
+credentialsShowPassword?.addEventListener('change', () => {
+  if (credentialsPassword) credentialsPassword.type = passwordInputType(credentialsShowPassword.checked);
+});
+credentialsDialog?.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeCredentialsDialog(false);
+  } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') {
+    event.preventDefault();
+    submitCredentialsDialog();
+  } else if (event.key === 'Tab') {
+    const focusable = Array.from(
+      credentialsDialog.querySelectorAll<HTMLElement>('input, button'),
+    ).filter(element => !element.hidden);
+    const index = nextFocusIndex(focusable.length, focusable.indexOf(document.activeElement as HTMLElement), event.shiftKey);
+    if (index >= 0) {
+      event.preventDefault();
+      focusable[index].focus();
+    }
+  }
+});
 
 function closeDeployPrerequisitesDialog(): void {
   if (deployPrerequisitesDialog) deployPrerequisitesDialog.hidden = true;
@@ -895,10 +983,14 @@ window.addEventListener('message', event => {
     }
     return;
   }
-  const message = unwrappedMessage as DashboardStatusMessage | DashboardPrerequisitesMessage | DashboardExtensionMessage | DashboardRuntimeRequiredMessage | DashboardRuntimeInstallUnavailableMessage | DashboardRuntimeTerminalOpenedMessage | DashboardTrustCaTerminalOpenedMessage | DashboardExtensionSetupCompleteMessage | DashboardPahTokenRequestMessage | DashboardPullSecretRequestMessage | DashboardDeployPrerequisitesMessage | DashboardCommandMessage | DashboardCliMessage;
+  const message = unwrappedMessage as DashboardStatusMessage | DashboardPrerequisitesMessage | DashboardExtensionMessage | DashboardRuntimeRequiredMessage | DashboardRuntimeInstallUnavailableMessage | DashboardRuntimeTerminalOpenedMessage | DashboardTrustCaTerminalOpenedMessage | DashboardExtensionSetupCompleteMessage | DashboardPahTokenRequestMessage | DashboardPullSecretRequestMessage | DashboardSubscriptionCredentialsRequestMessage | DashboardDeployPrerequisitesMessage | DashboardCommandMessage | DashboardCliMessage;
   if (!message || typeof message !== 'object' || typeof message.type !== 'string') return;
   if (message.type === 'pah-token-request') {
     showPahTokenDialog();
+    return;
+  }
+  if (message.type === 'subscription-credentials-request') {
+    showCredentialsDialog(message.requestId, message.failure);
     return;
   }
   if (message.type === 'pull-secret-request') {

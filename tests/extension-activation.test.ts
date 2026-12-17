@@ -1006,6 +1006,110 @@ describe('extension activation', () => {
     }
   });
 
+  describe('subscription credentials dashboard dialog', () => {
+    const setup = async () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-credentials-dialog-'));
+      temporaryRoots.push(root);
+      const { executable } = createCliExecutable(root);
+      const pullSecretPath = path.join(root, 'pull-secret.txt');
+      writeFileSync(pullSecretPath, JSON.stringify({ auths: { 'registry.redhat.io': { auth: 'token' } } }));
+      process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE = path.join(root, 'redhat-subscription-credentials');
+      mkdirSync(path.join(root, 'media'));
+      writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+      mockPodmanDesktopState.configuration = {
+        cliPath: executable,
+        pullSecretPath,
+        crcPath: path.join(root, 'missing-crc'),
+        openDashboardOnStartup: false,
+      };
+      const statusOutput = [
+        'Cluster: running',
+        'AAP Deployments:',
+        '  https://aap.apps.example.test',
+        'Credentials:',
+        '  aap-operator: admin / controller-password',
+      ].join('\n');
+      const logged: string[] = [];
+      vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = [], options = {}) => {
+        if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
+        if (args.includes('status')) return { exitCode: 0, stdout: statusOutput, stderr: '' };
+        if (args.includes('deploy')) {
+          options.onStdout?.('No valid subscription found - attempting automatic attachment...');
+          return { exitCode: 0, stdout: missingSubscriptionDeployOutput, stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+      const postMessage = vi.fn(async (message: unknown) => {
+        logged.push(JSON.stringify(message));
+        return true;
+      });
+      const receive = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
+      vi.mocked(window.createWebviewPanel).mockReturnValue({
+        webview: { postMessage, onDidReceiveMessage: receive },
+        onDidDispose: (callback: () => void) => ({ dispose: callback }),
+      } as never);
+      const subscriptions: Array<{ dispose?: () => void }> = [];
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      const dispatch = receive.mock.calls[0][0];
+      const request = async () => {
+        await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'subscription-credentials-request' }),
+        ));
+        const calls = postMessage.mock.calls
+          .map(([message]) => message as { type: string; requestId?: string })
+          .filter(message => message.type === 'subscription-credentials-request');
+        return calls[calls.length - 1].requestId as string;
+      };
+      return { root, dispatch, request, subscriptions, logged };
+    };
+
+    it('collects credentials from the dashboard dialog and saves them', async () => {
+      const { root, dispatch, request, subscriptions, logged } = await setup();
+      try {
+        const deployment = mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
+        const requestId = await request();
+        await dispatch({
+          type: 'subscription-credentials-response',
+          requestId: 'stale-request',
+          username: 'wrong@example.com',
+          password: 'wrong',
+        });
+        await dispatch({
+          type: 'subscription-credentials-response',
+          requestId,
+          username: 'dialog-user@example.com',
+          password: 'dialog-password',
+        });
+        await deployment;
+
+        expect(window.showInputBox).not.toHaveBeenCalled();
+        expect(subscriptionAttach.attachRedHatSubscription).toHaveBeenCalledWith(expect.objectContaining({
+          subscription: { username: 'dialog-user@example.com', password: 'dialog-password' },
+        }));
+        expect(readFileSync(path.join(root, 'redhat-subscription-credentials'), 'utf8')).toContain('dialog-user@example.com');
+        expect(logged.join('\n')).not.toContain('dialog-password');
+      } finally {
+        for (const subscription of subscriptions) subscription.dispose?.();
+      }
+    });
+
+    it('does not save anything when the dashboard dialog is cancelled', async () => {
+      const { root, dispatch, request, subscriptions } = await setup();
+      try {
+        const deployment = mockPodmanDesktopState.commandHandlers.get('aap-demo.deploy')?.();
+        const requestId = await request();
+        await dispatch({ type: 'subscription-credentials-response', requestId });
+        await deployment;
+
+        expect(subscriptionAttach.attachRedHatSubscription).not.toHaveBeenCalled();
+        expect(() => readFileSync(path.join(root, 'redhat-subscription-credentials'), 'utf8')).toThrow();
+      } finally {
+        for (const subscription of subscriptions) subscription.dispose?.();
+      }
+    });
+  });
+
   it('offers to replace saved credentials after an attachment error, but only prompts when confirmed', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-subscription-attach-error-'));
     temporaryRoots.push(root);

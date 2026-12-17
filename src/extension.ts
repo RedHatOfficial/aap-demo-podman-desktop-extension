@@ -52,6 +52,7 @@ import { pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates, type PrerequisiteStatus } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
+import { validateSubscriptionCredentials } from './webview/credentials-ui';
 import { runSubscriptionAttachFlow, type OfferCredentialsOptions } from './subscription-flow';
 import { ProbeCache } from './probe-cache';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
@@ -346,6 +347,11 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   }
   let panel: WebviewPanel | undefined;
   let pahTokenResolver: ((token: string | undefined) => void) | undefined;
+  let subscriptionCredentialsRequest: {
+    id: string;
+    resolve: (credentials: { username: string; password: string } | undefined) => void;
+  } | undefined;
+  let subscriptionCredentialsRequestCounter = 0;
   let pullSecretResolver: ((pullSecret: string | undefined) => void) | undefined;
   const postDashboardMessage = async (message: unknown): Promise<boolean> => {
     const currentPanel = panel;
@@ -390,6 +396,43 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       void postDashboardMessage({ type: 'pull-secret-request' });
     });
   };
+  const requestSubscriptionCredentials = async (
+    failure?: string,
+  ): Promise<{ username: string; password: string } | undefined> => {
+    if (!panel) {
+      const username = await extensionApi.window.showInputBox({
+        title: 'Red Hat subscription credentials',
+        prompt: 'Enter your Red Hat account username or email. Podman Desktop will save it in secure secret storage.',
+        ignoreFocusOut: true,
+        placeHolder: 'username@example.com',
+        validateInput: value => value.trim() ? undefined : 'A Red Hat username is required.',
+      });
+      if (username === undefined) return undefined;
+      const password = await extensionApi.window.showInputBox({
+        title: 'Red Hat subscription credentials',
+        prompt: 'Enter your Red Hat account password. Podman Desktop will save it in secure secret storage.',
+        password: true,
+        ignoreFocusOut: true,
+        validateInput: value => value ? undefined : 'A Red Hat password is required.',
+      });
+      return password === undefined ? undefined : { username, password };
+    }
+    subscriptionCredentialsRequest?.resolve(undefined);
+    const id = `subscription-credentials-${++subscriptionCredentialsRequestCounter}`;
+    return new Promise(resolve => {
+      subscriptionCredentialsRequest = { id, resolve };
+      void postDashboardMessage({
+        type: 'subscription-credentials-request',
+        requestId: id,
+        ...(failure ? { failure } : {}),
+      }).then(delivered => {
+        if (!delivered && subscriptionCredentialsRequest?.id === id) {
+          subscriptionCredentialsRequest = undefined;
+          resolve(undefined);
+        }
+      });
+    });
+  };
   const offerSubscriptionCredentials = async (
     { replaceExisting = false, failure }: Partial<OfferCredentialsOptions> = {},
   ): Promise<boolean> => {
@@ -412,23 +455,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       notifyWarning(missingSubscriptionWarningMessage);
     }
 
-    const username = await extensionApi.window.showInputBox({
-      title: 'Red Hat subscription credentials',
-      prompt: 'Enter your Red Hat account username or email. Podman Desktop will save it in secure secret storage.',
-      ignoreFocusOut: true,
-      placeHolder: 'username@example.com',
-      validateInput: value => value.trim() ? undefined : 'A Red Hat username is required.',
-    });
-    if (username === undefined) return false;
-
-    const password = await extensionApi.window.showInputBox({
-      title: 'Red Hat subscription credentials',
-      prompt: 'Enter your Red Hat account password. Podman Desktop will save it in secure secret storage.',
-      password: true,
-      ignoreFocusOut: true,
-      validateInput: value => value ? undefined : 'A Red Hat password is required.',
-    });
-    if (password === undefined) return false;
+    const credentials = await requestSubscriptionCredentials(replaceExisting ? failure : undefined);
+    if (
+      !credentials
+      || validateSubscriptionCredentials(credentials.username, credentials.password)
+    ) return false;
+    const { username, password } = credentials;
 
     try {
       await saveSubscriptionCredentials(username, password);
@@ -1459,6 +1491,17 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         resolveToken?.(message.token);
         return;
       }
+      if (isDashboardRequestMessage(message) && message.type === 'subscription-credentials-response') {
+        const pending = subscriptionCredentialsRequest;
+        if (!pending || pending.id !== message.requestId) return;
+        subscriptionCredentialsRequest = undefined;
+        pending.resolve(
+          message.username !== undefined && message.password !== undefined
+            ? { username: message.username, password: message.password }
+            : undefined,
+        );
+        return;
+      }
       if (isDashboardRequestMessage(message) && message.type === 'pull-secret-response') {
         const resolvePullSecret = pullSecretResolver;
         pullSecretResolver = undefined;
@@ -1626,7 +1669,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           }
         } else if (message.type === 'pah-token-response') {
           return;
-        } else if (message.type === 'pull-secret-response') {
+        } else if (message.type === 'pull-secret-response' || message.type === 'subscription-credentials-response') {
           return;
         } else {
           await runAction(message.action, message.idleState);
@@ -1643,6 +1686,8 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         pahTokenResolver = undefined;
         pullSecretResolver?.(undefined);
         pullSecretResolver = undefined;
+        subscriptionCredentialsRequest?.resolve(undefined);
+        subscriptionCredentialsRequest = undefined;
         panel = undefined;
       }),
     );

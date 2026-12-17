@@ -1,5 +1,6 @@
 import type { AddonAction, AapDemoAction } from './aap-demo-service';
 import type { PythonCliInstallStage } from './python-cli-setup';
+import { maxCredentialPasswordLength, maxCredentialUsernameLength } from './webview/credentials-ui';
 
 export type AoLlmProvider = 'external' | 'ollama' | 'none';
 
@@ -28,6 +29,7 @@ export type DashboardRequestMessage =
   | { type: 'copy-text'; requestId: string; text: string }
   | { type: 'pah-token-response'; token?: string }
   | { type: 'pull-secret-response'; pullSecret?: string }
+  | { type: 'subscription-credentials-response'; requestId: string; username?: string; password?: string }
   | { type: 'request-pull-secret' }
   | { type: 'attach-subscription' }
   | { type: 'run'; action: AapDemoAction; idleState?: boolean }
@@ -154,6 +156,17 @@ export function isDashboardRequestMessage(message: unknown): message is Dashboar
   }
   if (candidate.type === 'pull-secret-response') {
     return candidate.pullSecret === undefined || typeof candidate.pullSecret === 'string';
+  }
+  if (candidate.type === 'subscription-credentials-response') {
+    const response = candidate as { requestId?: unknown; username?: unknown; password?: unknown };
+    if (typeof response.requestId !== 'string' || response.requestId.length === 0) return false;
+    if (response.username === undefined && response.password === undefined) return true;
+    return typeof response.username === 'string'
+      && typeof response.password === 'string'
+      && response.username.trim().length > 0
+      && response.password.length > 0
+      && response.username.length <= maxCredentialUsernameLength
+      && response.password.length <= maxCredentialPasswordLength;
   }
   if (candidate.type === 'request-pull-secret') return true;
   if (candidate.type === 'attach-subscription') return true;

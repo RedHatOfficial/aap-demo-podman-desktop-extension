@@ -89,6 +89,21 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'pull-secret-response', pullSecret: 42 })).toBe(false);
   });
 
+  it('validates subscription credentials responses', () => {
+    const base = { type: 'subscription-credentials-response', requestId: 'r1' };
+    expect(isDashboardMessage({ ...base, username: 'a@b.c', password: 'secret' })).toBe(true);
+    expect(isDashboardMessage(base)).toBe(true);
+    expect(isDashboardMessage({ type: base.type, username: 'a', password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, requestId: '' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a' })).toBe(false);
+    expect(isDashboardMessage({ ...base, password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 1, password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: '  ', password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a', password: '' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a'.repeat(257), password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a', password: 'b'.repeat(1025) })).toBe(false);
+  });
+
   it('accepts a dashboard request to add a pull secret', () => {
     expect(isDashboardMessage({ type: 'request-pull-secret' })).toBe(true);
   });
