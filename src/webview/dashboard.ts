@@ -12,7 +12,20 @@ import {
   type DashboardPythonCliInstallMessage,
 } from '../dashboard-protocol';
 import { acquireDesktopApi, type DesktopApi } from './desktop-api';
-import { getAddonTogglePresentation, getAddonsToDeploy, renderableAddons } from './addon-ui';
+import {
+  getAddonTogglePresentation,
+  getAddonsToDeploy,
+  getPendingAddonPresentation,
+  isAddonPending,
+  renderableAddons,
+} from './addon-ui';
+import { isLifecycleAction } from '../addon-run-guard';
+import {
+  LifecyclePendingState,
+  applyLifecyclePending,
+  rememberButtonLabel,
+  type LifecycleButtonEntry,
+} from './lifecycle-ui';
 import { handleCliMissing, renderCliActions, renderPythonCliInstall } from './cli-ui';
 import { CommandOutputVisibility } from './command-output';
 import { copyText } from './clipboard';
@@ -81,7 +94,7 @@ interface DashboardDeployPrerequisitesMessage {
 }
 
 interface DashboardCommandMessage {
-  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error' | 'addon-batch-result' | 'attach-subscription-finished';
+  type: 'command-result' | 'addon-result' | 'command-output' | 'command-error' | 'addon-batch-result' | 'addon-finished' | 'addon-batch-finished' | 'action-finished' | 'attach-subscription-finished';
   action?: string;
   addon?: string;
   succeeded?: string[];
@@ -153,6 +166,19 @@ const deployPrerequisitesClose = document.querySelector<HTMLButtonElement>('#dep
 let idleState = true;
 let supportsDeployAllAddons = false;
 let deployAllAddonsInProgress = false;
+const pendingAddons = new Set<string>();
+const lifecyclePending = new LifecyclePendingState();
+const lifecycleButtons: LifecycleButtonEntry[] = [];
+
+function refreshLifecycleButtons(): void {
+  applyLifecyclePending(
+    lifecycleButtons,
+    lifecyclePending.action,
+    deployAllAddonsInProgress || pendingAddons.size > 0,
+  );
+}
+
+const batchAddons = new Set<string>();
 let latestAddonStatus: AapDemoStatus | undefined;
 let copyRequestSequence = 0;
 let pythonCliInstall: DashboardPythonCliInstallMessage | undefined;
@@ -474,14 +500,23 @@ function renderCredentials(status: AapDemoStatus): void {
   }
 }
 
+function clearBatchState(): void {
+  deployAllAddonsInProgress = false;
+  batchAddons.clear();
+}
+
 function renderAddons(status: AapDemoStatus): void {
   latestAddonStatus = status;
+  refreshLifecycleButtons();
+  const lifecycleBusy = lifecyclePending.action !== undefined;
   const addonsToDeploy = getAddonsToDeploy(status.addons);
   const includesAo = addonsToDeploy.includes('ao');
   if (addonBulkActions) addonBulkActions.hidden = !supportsDeployAllAddons || addonsToDeploy.length === 0;
   if (addonBulkAoProvider) addonBulkAoProvider.hidden = !includesAo;
   if (deployAllAddonsButton) {
     deployAllAddonsButton.disabled = deployAllAddonsInProgress
+      || lifecycleBusy
+      || pendingAddons.size > 0
       || (includesAo && !addonBulkAoProvider?.value);
     deployAllAddonsButton.textContent = deployAllAddonsInProgress
       ? 'Deploying add-ons...'
@@ -493,6 +528,20 @@ function renderAddons(status: AapDemoStatus): void {
     return;
   }
   for (const addon of renderableAddons(status.addons)) {
+    if (isAddonPending(addon.name, pendingAddons, batchAddons)) {
+      const pending = getPendingAddonPresentation(addon.name);
+      const control = document.createElement('div');
+      control.className = 'addon-control';
+      const button = document.createElement('button');
+      button.className = pending.className;
+      button.textContent = pending.label;
+      button.setAttribute('aria-label', pending.ariaLabel);
+      button.setAttribute('aria-busy', 'true');
+      button.disabled = true;
+      control.append(button);
+      addonActions.append(control);
+      continue;
+    }
     if (addon.name.toLowerCase() === 'ao' && addon.state === 'disabled') {
       const control = document.createElement('div');
       control.className = 'addon-control ao-provider-actions';
@@ -505,11 +554,12 @@ function renderAddons(status: AapDemoStatus): void {
         const button = document.createElement('button');
         button.className = 'small primary';
         button.textContent = choice.label;
-        button.disabled = deployAllAddonsInProgress;
+        button.disabled = deployAllAddonsInProgress || lifecycleBusy;
         button.addEventListener('click', () => {
-          control.querySelectorAll('button').forEach(item => { item.disabled = true; });
-          button.textContent = `Enabling ${choice.label}...`;
+          if (deployAllAddonsInProgress || lifecycleBusy || pendingAddons.has('ao')) return;
+          pendingAddons.add('ao');
           if (statusSummary) statusSummary.textContent = `Enabling ${choice.label}...`;
+          if (latestAddonStatus) renderAddons(latestAddonStatus);
           postToHost({
             type: 'addon',
             action: 'enable',
@@ -530,11 +580,12 @@ function renderAddons(status: AapDemoStatus): void {
       const button = document.createElement('button');
       button.className = presentation.className;
       button.textContent = presentation.label;
-      button.disabled = deployAllAddonsInProgress;
+      button.disabled = deployAllAddonsInProgress || lifecycleBusy;
       button.setAttribute('aria-label', presentation.ariaLabel);
       button.addEventListener('click', () => {
-        button.disabled = true;
-        button.textContent = `${presentation.label}...`;
+        if (deployAllAddonsInProgress || lifecyclePending.action || pendingAddons.has(addon.name)) return;
+        pendingAddons.add(addon.name);
+        if (latestAddonStatus) renderAddons(latestAddonStatus);
         postToHost({ type: 'addon', action: presentation.action, addon: addon.name });
       });
       control.append(button);
@@ -694,14 +745,30 @@ function renderPrerequisites(prerequisites: PrerequisiteStatus): void {
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action]')) {
   button.addEventListener('click', () => {
     const action = button.dataset.action;
-    if (action) postAction(action);
+    if (!action) return;
+    if (isLifecycleAction(action)) {
+      if (deployAllAddonsInProgress || pendingAddons.size > 0 || !lifecyclePending.tryBegin(action)) return;
+      refreshLifecycleButtons();
+      if (latestAddonStatus) renderAddons(latestAddonStatus);
+    }
+    postAction(action);
   });
+  if (button.dataset.action && isLifecycleAction(button.dataset.action)) {
+    lifecycleButtons.push({ action: button.dataset.action, button });
+  }
 }
 
+if (idleToggle) lifecycleButtons.push({ action: 'idle', button: idleToggle });
+
 idleToggle?.addEventListener('click', () => {
-  postAction('idle', idleState);
+  if (deployAllAddonsInProgress || pendingAddons.size > 0 || !lifecyclePending.tryBegin('idle')) return;
+  const requestedIdleState = idleState;
   idleState = !idleState;
-  idleToggle.textContent = idleState ? 'Set idle' : 'Wake AAP';
+  // The label to restore after the run is the post-toggle one.
+  rememberButtonLabel(idleToggle, idleState ? 'Set idle' : 'Wake AAP');
+  refreshLifecycleButtons();
+  if (latestAddonStatus) renderAddons(latestAddonStatus);
+  postAction('idle', requestedIdleState);
 });
 
 installCli?.addEventListener('click', () => {
@@ -754,7 +821,7 @@ addonBulkAoProvider?.addEventListener('change', () => {
 });
 
 deployAllAddonsButton?.addEventListener('click', () => {
-  if (!latestAddonStatus || !supportsDeployAllAddons || deployAllAddonsInProgress) return;
+  if (!latestAddonStatus || !supportsDeployAllAddons || deployAllAddonsInProgress || pendingAddons.size > 0) return;
   const addons = getAddonsToDeploy(latestAddonStatus.addons);
   const includesAo = addons.includes('ao');
   const provider = addonBulkAoProvider?.value as AoLlmProvider | undefined;
@@ -765,6 +832,8 @@ deployAllAddonsButton?.addEventListener('click', () => {
   if (!addons.length) return;
 
   deployAllAddonsInProgress = true;
+  batchAddons.clear();
+  for (const name of addons) batchAddons.add(name);
   renderAddons(latestAddonStatus);
   if (statusSummary) statusSummary.textContent = `Deploying ${addons.length} add-ons...`;
   postToHost({
@@ -906,8 +975,27 @@ window.addEventListener('message', event => {
   }
   if (addSubscription && endsAddSubscription(message)) finishAddSubscription(addSubscription);
   if (message.type === 'attach-subscription-finished') return;
+  if (message.type === 'action-finished') {
+    if (lifecyclePending.finish(message.action)) {
+      refreshLifecycleButtons();
+      if (latestAddonStatus) renderAddons(latestAddonStatus);
+    }
+    return;
+  }
+  if (message.type === 'addon-finished') {
+    if (message.addon) pendingAddons.delete(message.addon);
+    refreshLifecycleButtons();
+    if (latestAddonStatus) renderAddons(latestAddonStatus);
+    return;
+  }
+  if (message.type === 'addon-batch-finished') {
+    clearBatchState();
+    refreshLifecycleButtons();
+    if (latestAddonStatus) renderAddons(latestAddonStatus);
+    return;
+  }
   if (message.type === 'addon-batch-result') {
-    deployAllAddonsInProgress = false;
+    clearBatchState();
     if (latestAddonStatus) renderAddons(latestAddonStatus);
     const succeeded = message.succeeded ?? [];
     const failed = message.failed ?? [];
@@ -922,6 +1010,10 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'command-result' || message.type === 'addon-result') {
+    if (message.type === 'command-result' && lifecyclePending.finish(message.action)) {
+      refreshLifecycleButtons();
+      if (latestAddonStatus) renderAddons(latestAddonStatus);
+    }
     writeOutput([message.stdout, message.stderr].filter(Boolean).join('\n'));
     const actionLabel = message.action === 'trust-ca' ? 'Fix SSL' : formatState(message.action ?? 'command');
     if (statusSummary) statusSummary.textContent = `${actionLabel} completed`;
@@ -935,6 +1027,10 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'command-error') {
+    if (!message.addon && lifecyclePending.finish(message.action)) {
+      refreshLifecycleButtons();
+      if (latestAddonStatus) renderAddons(latestAddonStatus);
+    }
     writeOutput(message.message ?? 'Command failed.');
     if (message.action === 'install-cli') {
       pythonCliCheckInProgress = false;
@@ -947,8 +1043,10 @@ window.addEventListener('message', event => {
       if (setupExtension) setupExtension.disabled = false;
       if (runtimeHelp) runtimeHelp.hidden = true;
     }
-    if (message.addon === 'ao') {
-      addonActions?.querySelectorAll('button').forEach(button => { button.disabled = false; });
+    if (message.addon) pendingAddons.delete(message.addon);
+    if (message.addon || deployAllAddonsInProgress) {
+      // Batch failures arrive as command-error per add-on but the batch keeps running.
+      if (latestAddonStatus) renderAddons(latestAddonStatus);
     }
     if (statusDot) statusDot.className = 'status-dot error';
     if (statusSummary) {

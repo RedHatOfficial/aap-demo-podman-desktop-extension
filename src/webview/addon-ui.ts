@@ -18,9 +18,16 @@ export function renderableAddons<T extends { name: string }>(addons: T[]): T[] {
   return sortAddons(addons).filter(addon => !HIDDEN_ADDONS.has(addon.name));
 }
 
+const ADDON_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/i;
+
+/** Same rule the host applies to add-on names in batch requests. */
+export function isValidAddonName(name: string): boolean {
+  return ADDON_NAME_PATTERN.test(name);
+}
+
 export function getAddonsToDeploy(addons: Array<{ name: string; state: AddonToggleState }>): string[] {
   return renderableAddons(addons)
-    .filter(addon => addon.state === 'disabled')
+    .filter(addon => addon.state === 'disabled' && isValidAddonName(addon.name))
     .map(addon => addon.name);
 }
 
@@ -67,4 +74,22 @@ export function getAddonToggleStateForRender(
   pendingStates: ReadonlyMap<string, AddonToggleState>,
 ): AddonToggleState {
   return pendingStates.get(name) ?? reportedState;
+}
+
+export function isAddonPending(
+  name: string,
+  pendingAddons: ReadonlySet<string>,
+  batchAddons: ReadonlySet<string>,
+): boolean {
+  return pendingAddons.has(name) || batchAddons.has(name);
+}
+
+export function getPendingAddonPresentation(name: string): AddonTogglePresentation {
+  const displayName = addonDisplayName(name);
+  return {
+    className: 'addon-toggle pending',
+    action: 'enable',
+    label: `\u23F3 ${displayName}`,
+    ariaLabel: `${displayName} is busy`,
+  };
 }

@@ -10,6 +10,7 @@ import {
   type AapDemoAction,
   type AapDemoSettings,
 } from './aap-demo-service';
+import { AddonRunGuard, isLifecycleAction } from './addon-run-guard';
 import { formatAapDemoActionError, formatCommandError } from './command-error';
 import { readAoOpenAiKey } from './ao-key';
 import { readKeycloakLogins } from './keycloak-logins';
@@ -613,18 +614,37 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     ));
     if (enabledAddons.has('keycloak')) status.credentials.push(...snapshot.keycloakLogins);
   };
+  const addonRunGuard = new AddonRunGuard();
   // eslint-disable-next-line prefer-const
   let runActionUnlocked: (action: AapDemoAction, idleState?: boolean) => Promise<void>;
   const runAction = async (action: AapDemoAction, idleState?: boolean): Promise<void> => {
-    if (action !== 'status') {
-      await runActionUnlocked(action, idleState);
+    // status/diagnose never take the lock, so polling and nested status refreshes cannot deadlock.
+    if (!isLifecycleAction(action)) {
+      if (action !== 'status') {
+        await runActionUnlocked(action, idleState);
+        return;
+      }
+      statusRunsInFlight += 1;
+      try {
+        await runActionUnlocked(action, idleState);
+      } finally {
+        statusRunsInFlight -= 1;
+      }
       return;
     }
-    statusRunsInFlight += 1;
     try {
-      await runActionUnlocked(action, idleState);
+      const outcome = await addonRunGuard.runLifecycle(action, () => runActionUnlocked(action, idleState));
+      if (!outcome.ran) {
+        const actionLabel = action === 'trust-ca' ? 'Fix SSL' : action;
+        const message = addonRunGuard.isAddonActive
+          ? `An add-on run is in progress; ${actionLabel} was ignored. Wait for it to finish and try again.`
+          : `AAP Demo ${addonRunGuard.activeLifecycleAction ?? 'action'} is already running; ${actionLabel} was ignored.`;
+        await postDashboardMessage({ type: 'command-error', action, message });
+        if (!panel) await extensionApi.window.showInformationMessage(message);
+      }
     } finally {
-      statusRunsInFlight -= 1;
+      // Always release the webview pending state, including dropped duplicates.
+      await postDashboardMessage({ type: 'action-finished', action });
     }
   };
   runActionUnlocked = async (action: AapDemoAction, idleState?: boolean): Promise<void> => {
@@ -1415,6 +1435,19 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         resolvePullSecret?.(message.pullSecret);
         return;
       }
+      if (
+        !isDashboardRequestMessage(message)
+        && typeof message === 'object' && message !== null
+        && (message as { type?: unknown }).type === 'deploy-all-addons'
+      ) {
+        await postDashboardMessage({
+          type: 'addon-batch-result',
+          succeeded: [],
+          failed: [],
+          message: 'The deploy all add-ons request was invalid and was ignored.',
+        });
+        return;
+      }
       if (isDashboardRequestMessage(message)) {
         if (message.type === 'ready') {
           void initializeDashboard();
@@ -1513,9 +1546,47 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           }
           await postDashboardMessage({ type: 'copy-result', requestId: message.requestId, copied });
         } else if (message.type === 'addon') {
-          await runAddon(message.action, message.addon, message.llmProvider);
+          if (addonRunGuard.isBatchActive) {
+            // Batch owns every add-on; release the webview's single-add-on pending state.
+            await postDashboardMessage({ type: 'addon-finished', addon: message.addon });
+            return;
+          }
+          if (!addonRunGuard.tryStartAddon(message.addon)) {
+            if (addonRunGuard.activeLifecycleAction) {
+              await postDashboardMessage({
+                type: 'command-error',
+                action: message.action,
+                addon: message.addon,
+                message: `AAP Demo ${addonRunGuard.activeLifecycleAction} is running; the ${message.addon} add-on request was ignored.`,
+              });
+            }
+            await postDashboardMessage({ type: 'addon-finished', addon: message.addon });
+            return;
+          }
+          try {
+            await runAddon(message.action, message.addon, message.llmProvider);
+          } finally {
+            addonRunGuard.finishAddon(message.addon);
+            await postDashboardMessage({ type: 'addon-finished', addon: message.addon });
+          }
         } else if (message.type === 'deploy-all-addons') {
-          await runAllAddons(message.addons, message.aoLlmProvider);
+          if (!addonRunGuard.tryStartBatch()) {
+            await postDashboardMessage({
+              type: 'addon-batch-result',
+              succeeded: [],
+              failed: [],
+              message: addonRunGuard.activeLifecycleAction
+                ? `AAP Demo ${addonRunGuard.activeLifecycleAction} is running; deploy all add-ons was ignored.`
+                : 'Another add-on run is already in progress; deploy all add-ons was ignored.',
+            });
+            return;
+          }
+          try {
+            await runAllAddons(message.addons, message.aoLlmProvider);
+          } finally {
+            addonRunGuard.finishBatch();
+            await postDashboardMessage({ type: 'addon-batch-finished' });
+          }
         } else if (message.type === 'open-url') {
           try {
             await openExternalUrl(message.url, runner, settings.pathValue, process.env);

@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { AddonRunGuard } from '../src/addon-run-guard';
 import { findKeycloakConsoleUrl } from '../src/dashboard-protocol';
 import {
   getAddonTogglePresentation,
   getAddonsToDeploy,
+  getPendingAddonPresentation,
+  isAddonPending,
+  isValidAddonName,
   renderableAddons,
   sortAddons,
 } from '../src/webview/addon-ui';
@@ -515,5 +519,52 @@ describe('getAddonTogglePresentation', () => {
     expect(extensionSource).toMatch(
       /action === 'deploy' && containsMissingSubscriptionWarning\(`\$\{result\.stdout\}\\n\$\{result\.stderr\}`\)/,
     );
+  });
+});
+
+describe('pending add-on state', () => {
+  it('marks add-ons pending when running individually or in an active batch', () => {
+    expect(isAddonPending('ao', new Set(['ao']), new Set())).toBe(true);
+    expect(isAddonPending('eda', new Set(['ao']), new Set())).toBe(false);
+    expect(isAddonPending('eda', new Set(), new Set(['eda', 'fleet']))).toBe(true);
+  });
+
+  it('presents a disabled-style amber pending label', () => {
+    const pending = getPendingAddonPresentation('portal');
+    expect(pending.className).toBe('addon-toggle pending');
+    expect(pending.label).toBe('\u23F3 portal (Helm)');
+    expect(pending.ariaLabel).toBe('portal (Helm) is busy');
+    expect(dashboardHtml).toContain('button.addon-toggle.pending');
+  });
+
+  it('never offers add-on names the host would reject in a batch', () => {
+    expect(isValidAddonName('mcp-server')).toBe(true);
+    expect(isValidAddonName('-bad')).toBe(false);
+    expect(isValidAddonName('bad name')).toBe(false);
+    expect(getAddonsToDeploy([
+      { name: 'fleet', state: 'disabled' },
+      { name: 'bad name', state: 'disabled' },
+    ])).toEqual(['fleet']);
+  });
+
+  it('host guard serializes add-on and batch runs', () => {
+    const guard = new AddonRunGuard();
+    expect(guard.tryStartAddon('ao')).toBe(true);
+    expect(guard.tryStartAddon('ao')).toBe(false);
+    expect(guard.tryStartAddon('eda')).toBe(true);
+    expect(guard.tryStartBatch()).toBe(false);
+    guard.finishAddon('ao');
+    guard.finishAddon('eda');
+    expect(guard.tryStartBatch()).toBe(true);
+    expect(guard.isBatchActive).toBe(true);
+    expect(guard.tryStartBatch()).toBe(false);
+    expect(guard.tryStartAddon('ao')).toBe(false);
+    guard.finishBatch();
+    expect(guard.tryStartAddon('ao')).toBe(true);
+  });
+
+  it('clears pending state from finally-posted host messages', () => {
+    expect(extensionSource).toMatch(/finally \{\s*addonRunGuard\.finishAddon[\s\S]*?type: 'addon-finished'/);
+    expect(extensionSource).toMatch(/finally \{\s*addonRunGuard\.finishBatch[\s\S]*?type: 'addon-batch-finished'/);
   });
 });
