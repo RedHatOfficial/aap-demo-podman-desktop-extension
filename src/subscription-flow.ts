@@ -1,5 +1,5 @@
-export const SKIPPED_NOT_SAVED = 'Red Hat subscription attachment skipped because credentials were not saved.';
-export const SKIPPED_CLI_LOGIN = 'Red Hat subscription attachment skipped: aap-demo has a saved Red Hat login that this extension cannot reuse. Select Add Red Hat subscription to enter credentials, or finish attaching one in AAP Settings → Subscription.';
+export const SKIPPED_NOT_SAVED = 'Red Hat subscription attachment skipped (no credentials saved).';
+export const SKIPPED_CLI_LOGIN = 'Red Hat subscription attachment skipped: aap-demo has a saved login this extension cannot reuse. Use Add Red Hat subscription to enter credentials.';
 
 export interface OfferCredentialsOptions {
   /** True when saved credentials exist but failed; skips the "keep existing" short-circuit. */
