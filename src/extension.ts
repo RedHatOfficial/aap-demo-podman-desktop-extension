@@ -52,6 +52,7 @@ import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates, type PrerequisiteStatus } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
 import { runSubscriptionAttachFlow, type OfferCredentialsOptions } from './subscription-flow';
+import { ProbeCache } from './probe-cache';
 import { shouldApplyCrcResourceSettings } from './lifecycle';
 import {
   mergeAvailableAddons,
@@ -270,20 +271,44 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     : process.platform === 'win32' && configuredCliPath === 'aap-demo'
       ? windowsAapDemoPythonPath ?? configuredCliPath
       : resolveConfiguredExecutable(configuredCliPath, settings.pathValue);
-  const cliPath = resolveCliPath();
   const service = new AapDemoService(runner, resolveCliPath, settings);
-  let autoAttachSubscriptionSupported: boolean | undefined;
-  const supportsAutoAttachSubscription = async (): Promise<boolean> => {
-    autoAttachSubscriptionSupported ??= await service.supportsAutoAttachSubscription();
-    return autoAttachSubscriptionSupported;
+  // Capability and readiness probes spawn subprocesses; cache them across the 30s status poll.
+  // Negative capability results expire quickly so a transient timeout cannot disable a feature
+  // for the whole session, and everything is dropped after the CLI is installed or updated.
+  const capabilityTtl = { positiveMs: 10 * 60_000, negativeMs: 30_000 };
+  const autoAttachCapability = new ProbeCache<boolean>(capabilityTtl);
+  // Only probed while the cluster reports untrusted TLS, so re-checking a negative result is cheap.
+  const trustCaCapability = new ProbeCache<boolean>({ positiveMs: 10 * 60_000, negativeMs: 0 });
+  const readinessCache = new ProbeCache<Awaited<ReturnType<typeof inspectPythonCliReadiness>>>({
+    positiveMs: 5 * 60_000,
+    negativeMs: 5 * 60_000,
+  });
+  const invalidateCliProbes = (): void => {
+    autoAttachCapability.clear();
+    trustCaCapability.clear();
+    readinessCache.clear();
   };
+  const supportsAutoAttachSubscription = (): Promise<boolean> => autoAttachCapability.get(
+    () => service.supportsAutoAttachSubscription(),
+    supported => supported,
+  );
+  const supportsTrustCa = (): Promise<boolean> => trustCaCapability.get(
+    () => service.supportsTrustCa(),
+    supported => supported,
+  );
+  const inspectReadiness = (): Promise<Awaited<ReturnType<typeof inspectPythonCliReadiness>>> => readinessCache.get(
+    () => inspectPythonCliReadiness(
+      configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
+    ),
+    () => true,
+  );
   const canInvokeConfiguredCli = async (): Promise<boolean> => process.platform === 'win32'
     && configuredCliPath === 'aap-demo'
     ? Boolean(windowsAapDemoPythonPath)
     : canInvokeCli(configuredCliPath, settings.pathValue, process.env, process.platform, runner);
   const cliAvailable = await canInvokeConfiguredCli();
   const cliVersion = cliAvailable
-    ? await detectCliVersion(runner, cliPath, settings.pathValue, process.env, settings.cliArgsPrefix)
+    ? await detectCliVersion(runner, resolveCliPath(), settings.pathValue, process.env, settings.cliArgsPrefix)
     : 'unknown';
   let currentCliVersion = cliVersion;
   const cliTool = extensionApi.cli.createCliTool({
@@ -292,7 +317,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     markdownDescription: 'The command-line interface for the local AAP Demo environment.',
     images: {},
     version: cliVersion,
-    path: cliPath,
+    path: resolveCliPath(),
   });
   extensionContext.subscriptions.push(cliTool);
   try {
@@ -495,7 +520,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   const getPrerequisites = async () => {
     const [resolvedPullSecretPath, pythonCli] = await Promise.all([
       findValidPullSecret(),
-      inspectPythonCliReadiness(configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner),
+      inspectReadiness(),
     ]);
     const prerequisites = checkPrerequisites({
       cliPath: resolveCliPath(),
@@ -541,7 +566,70 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   }));
 
   let automaticCliRepairAttempted = false;
+  interface AddonSnapshot {
+    available: string[];
+    enabled?: string[];
+    keycloakLogins: Awaited<ReturnType<typeof readKeycloakLogins>>;
+  }
+  const slowStatusQueryIntervalMs = 120_000;
+  let lastSlowStatusQueryAt = 0;
+  let addonSnapshot: AddonSnapshot = { available: [], keycloakLogins: [] };
+  let pollRefreshRequested = false;
+  let statusRunsInFlight = 0;
+  const loadAddonSnapshot = async (): Promise<AddonSnapshot> => {
+    const snapshot: AddonSnapshot = { available: [], keycloakLogins: [] };
+    try {
+      snapshot.available = parseAvailableAddonsOutput((await service.listAvailableAddons()).stdout);
+    } catch (error) {
+      console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
+      return snapshot;
+    }
+    if (!snapshot.available.some(addon => addon === 'fleet' || addon === 'keycloak')) return snapshot;
+    try {
+      const enabledResult = await service.listEnabledAddons();
+      if (enabledResult.exitCode === 0) {
+        const enabledNames = parseAddonNamesOutput(enabledResult.stdout);
+        if (enabledNames) {
+          snapshot.enabled = enabledNames;
+          if (enabledNames.includes('keycloak')) {
+            snapshot.keycloakLogins = await readKeycloakLogins(runner, settings.pathValue, process.env);
+          }
+        }
+      }
+    } catch (error) {
+      console.warn(`[aap-demo] Could not read configured add-ons: ${formatCommandError(error)}`);
+    }
+    return snapshot;
+  };
+  const applyAddonSnapshot = (status: ReturnType<typeof parseStatusOutput>, snapshot: AddonSnapshot): void => {
+    if (!snapshot.available.length) return;
+    status.addons = mergeAvailableAddons(snapshot.available, status.addons);
+    if (!snapshot.enabled) return;
+    const enabledAddons = new Set(snapshot.enabled);
+    status.addons = status.addons.map(addon => (
+      addon.name === 'fleet' || addon.name === 'keycloak'
+        ? { ...addon, state: enabledAddons.has(addon.name) ? 'enabled' : 'disabled' }
+        : addon
+    ));
+    if (enabledAddons.has('keycloak')) status.credentials.push(...snapshot.keycloakLogins);
+  };
+  // eslint-disable-next-line prefer-const
+  let runActionUnlocked: (action: AapDemoAction, idleState?: boolean) => Promise<void>;
   const runAction = async (action: AapDemoAction, idleState?: boolean): Promise<void> => {
+    if (action !== 'status') {
+      await runActionUnlocked(action, idleState);
+      return;
+    }
+    statusRunsInFlight += 1;
+    try {
+      await runActionUnlocked(action, idleState);
+    } finally {
+      statusRunsInFlight -= 1;
+    }
+  };
+  runActionUnlocked = async (action: AapDemoAction, idleState?: boolean): Promise<void> => {
+    const isPollRefresh = action === 'status' && pollRefreshRequested;
+    pollRefreshRequested = false;
     const actionLabel = action === 'trust-ca' ? 'Fix SSL' : action;
     if (!await canInvokeConfiguredCli()) {
       const pipxAvailable = action === 'status' && configuredCliPath === 'aap-demo' && process.env.FLATPAK_ID
@@ -572,7 +660,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return;
     }
 
-    if (action === 'trust-ca' && !await service.supportsTrustCa()) {
+    if (action === 'trust-ca' && !await supportsTrustCa()) {
       const message = 'The configured aap-demo CLI does not advertise the trust-ca recovery command in --help.';
       await postDashboardMessage({ type: 'command-error', action, message });
       await extensionApi.window.showWarningMessage(message);
@@ -685,63 +773,44 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         : await service.run(action, idleState, commandOptions);
 
       if (action === 'status') {
-        currentSubscriptionStatus = undefined;
         const status = parseStatusOutput(result.stdout);
         if (panel) {
-          try {
-            const availableAddons = parseAvailableAddonsOutput((await service.listAvailableAddons()).stdout);
-            if (availableAddons.length) {
-              status.addons = mergeAvailableAddons(availableAddons, status.addons);
-              if (availableAddons.some(addon => addon === 'fleet' || addon === 'keycloak')) {
-                try {
-                  const enabledResult = await service.listEnabledAddons();
-                  if (enabledResult.exitCode === 0) {
-                    const enabledNames = parseAddonNamesOutput(enabledResult.stdout);
-                    if (enabledNames) {
-                      const enabledAddons = new Set(enabledNames);
-                      status.addons = status.addons.map(addon => (
-                        addon.name === 'fleet' || addon.name === 'keycloak'
-                          ? { ...addon, state: enabledAddons.has(addon.name) ? 'enabled' : 'disabled' }
-                          : addon
-                      ));
-                      if (enabledAddons.has('keycloak')) {
-                        status.credentials.push(...await readKeycloakLogins(
-                          runner,
-                          settings.pathValue,
-                          process.env,
-                        ));
-                      }
-                    }
-                  }
-                } catch (error) {
-                  console.warn(`[aap-demo] Could not read configured add-ons: ${formatCommandError(error)}`);
-                }
+          // Background polls reuse recent add-on and subscription queries; user-initiated
+          // refreshes and post-action refreshes always query again.
+          const reuseSlowQueries = isPollRefresh && Date.now() - lastSlowStatusQueryAt < slowStatusQueryIntervalMs;
+          if (!reuseSlowQueries) {
+            addonSnapshot = await loadAddonSnapshot();
+            lastSlowStatusQueryAt = Date.now();
+          }
+          applyAddonSnapshot(status, addonSnapshot);
+          if (status.cluster.state === 'running' && status.routes.length && status.credentials.length) {
+            if (!reuseSlowQueries || !currentSubscriptionStatus) {
+              currentSubscriptionStatus = undefined;
+              try {
+                const controller = await resolveSubscriptionController(result.stdout);
+                const subscription = await getControllerSubscriptionStatus(controller);
+                currentSubscriptionStatus = {
+                  licensed: subscription.licensed,
+                  ...(subscription.subscriptionName ? { name: subscription.subscriptionName } : {}),
+                };
+              } catch (error) {
+                console.warn(
+                  `[aap-demo] Could not check AAP subscription status: ${formatSubscriptionAttachmentError(error)}`,
+                );
               }
             }
-          } catch (error) {
-            console.warn(`[aap-demo] Could not list available add-ons: ${formatCommandError(error)}`);
+            if (currentSubscriptionStatus) status.subscription = currentSubscriptionStatus;
+          } else {
+            currentSubscriptionStatus = undefined;
           }
-          if (status.cluster.state === 'running' && status.routes.length && status.credentials.length) {
-            try {
-              const controller = await resolveSubscriptionController(result.stdout);
-              const subscription = await getControllerSubscriptionStatus(controller);
-              currentSubscriptionStatus = {
-                licensed: subscription.licensed,
-                ...(subscription.subscriptionName ? { name: subscription.subscriptionName } : {}),
-              };
-              status.subscription = currentSubscriptionStatus;
-            } catch (error) {
-              console.warn(
-                `[aap-demo] Could not check AAP subscription status: ${formatSubscriptionAttachmentError(error)}`,
-              );
-            }
-          }
+        } else {
+          currentSubscriptionStatus = undefined;
         }
         status.addons = filterAddonsForPlatform(status.addons, process.platform);
         if (currentCliVersion === 'unknown') {
           currentCliVersion = await detectCliVersion(
             runner,
-            cliPath,
+            resolveCliPath(),
             settings.pathValue,
             process.env,
             settings.cliArgsPrefix,
@@ -759,7 +828,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           type: 'status',
           status,
           supportsTrustCa: Boolean(panel && status.cluster.state === 'running' && status.ingressCaTrust
-            && status.ingressCaTrust !== 'trusted' && await service.supportsTrustCa()),
+            && status.ingressCaTrust !== 'trusted' && await supportsTrustCa()),
           supportsDeployAllAddons: process.platform !== 'win32',
         });
         await refreshPrerequisites();
@@ -822,7 +891,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           }
         }
       }
-      const message = formatAapDemoActionError(action, formatCommandError(error), process.platform, cliPath);
+      const message = formatAapDemoActionError(action, formatCommandError(error), process.platform, resolveCliPath());
       await postDashboardMessage({ type: 'command-error', action, message });
       await extensionApi.window.showWarningMessage(`AAP Demo ${actionLabel} failed: ${message}`);
     }
@@ -830,7 +899,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
 
   // Keep status polling with the extension lifetime, not the dashboard panel,
   // so the status bar stays current on every supported host OS.
-  const statusPoll = setInterval(() => void runAction('status'), 30_000);
+  const statusPoll = setInterval(() => {
+    // Slow or Windows hosts can take longer than the interval; never stack status runs.
+    if (statusRunsInFlight > 0) return;
+    pollRefreshRequested = true;
+    void runAction('status');
+  }, 30_000);
   extensionContext.subscriptions.push({ dispose: () => clearInterval(statusPoll) });
   void runAction('status');
 
@@ -870,6 +944,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         void postDashboardMessage({ type: 'command-output', stream: 'stderr', text: cleanTerminalOutput(chunk) });
       },
     };
+    invalidateCliProbes();
     try {
       const readiness = await inspectPythonCliReadiness(
         configuredCliPath, settings.pathValue ?? '', process.env, process.platform, runner,
@@ -890,6 +965,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         }
         result = await runCliPackageAction('upgrade', streamOptions, readiness.windows);
       }
+      invalidateCliProbes();
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
       if (mode === 'install') await refreshPrerequisites();
       await extensionApi.window.showInformationMessage(`aap-demo ${verb}. Refreshing status.`);
@@ -933,6 +1009,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (pythonCliInstallCompletionFile !== completionFile) return;
     try {
       await fs.rm(completionFile, { force: true });
+      invalidateCliProbes();
       settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
       if (configuredCliPath === 'aap-demo') {
         windowsAapDemoPythonPath = await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env);
@@ -985,6 +1062,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     pythonCliInstallInProgress = true;
     try {
       if (!panel) await extensionApi.commands.executeCommand('aap-demo.openDashboard');
+      invalidateCliProbes();
       settings.pathValue = await refreshWindowsPythonCliPath(runner, initialPath);
       if (configuredCliPath === 'aap-demo') {
         windowsAapDemoPythonPath = await resolveWindowsPipxAapDemoPython(runner, settings.pathValue ?? '', process.env);
