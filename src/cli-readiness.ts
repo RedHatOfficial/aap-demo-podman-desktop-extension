@@ -74,11 +74,10 @@ export async function inspectPythonCliReadiness(
     && pipx
     && await probe('pipx', ['runpip', 'aap-demo', 'show', 'aap-demo']);
   const cliInvokable = await canInvokeCli(configuredPath, pathValue, environment, platform, executor);
-  const aapDemo = configuredPath === 'aap-demo'
-    ? cliInvokable && pipxManagedAapDemo
-    : cliInvokable;
+  // Any invokable CLI (old install.sh, pip, pipx) is usable; the pipx check only decides
+  // whether Update is offered.
   return {
-    aapDemo,
+    aapDemo: cliInvokable,
     pipx,
     pipxManagedAapDemo: Boolean(pipxManagedAapDemo),
     installGuidance: pipx ? [] : pipxInstallGuidance(platform),

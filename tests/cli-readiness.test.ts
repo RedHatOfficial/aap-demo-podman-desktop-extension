@@ -139,7 +139,7 @@ describe('shouldAutomaticallyInstallCli', () => {
 });
 
 describe('inspectPythonCliReadiness', () => {
-  it('does not accept an invokable legacy default command without the pipx package', async () => {
+  it('accepts an invokable default command that is not pipx-managed, without offering an update', async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-cli-readiness-'));
     temporaryRoots.push(directory);
     for (const name of ['aap-demo', 'pipx']) {
@@ -158,10 +158,26 @@ describe('inspectPythonCliReadiness', () => {
 
     await expect(inspectPythonCliReadiness('aap-demo', directory, {}, 'linux', executor))
       .resolves.toMatchObject({
-        aapDemo: false,
+        aapDemo: true,
         pipx: true,
         pipxManagedAapDemo: false,
       });
+  });
+
+  it('accepts an invokable CLI when pipx is not installed at all', async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-cli-readiness-'));
+    temporaryRoots.push(directory);
+    const executable = path.join(directory, 'aap-demo');
+    writeFileSync(executable, '#!/bin/sh\n');
+    chmodSync(executable, 0o755);
+    const executor: CommandExecutor = {
+      async run() {
+        throw new Error('pipx: command not found');
+      },
+    };
+
+    await expect(inspectPythonCliReadiness('aap-demo', directory, {}, 'linux', executor))
+      .resolves.toMatchObject({ aapDemo: true, pipx: false, pipxManagedAapDemo: false });
   });
 
   it('reports Windows Python and pipx separately from a working configured CLI', async () => {
