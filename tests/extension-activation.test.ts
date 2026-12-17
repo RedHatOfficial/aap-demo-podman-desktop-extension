@@ -1142,6 +1142,71 @@ describe('extension activation', () => {
     }
   });
 
+  it('releases the lifecycle lock and posts action-finished even when the failure toast never resolves', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-stuck-toast-'));
+    temporaryRoots.push(root);
+    const { executable } = createCliExecutable(root);
+    const pullSecretPath = path.join(root, 'pull-secret.txt');
+    writeFileSync(pullSecretPath, JSON.stringify({ auths: { 'registry.redhat.io': { auth: 'token' } } }));
+    mkdirSync(path.join(root, 'media'));
+    writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
+    mockPodmanDesktopState.configuration = {
+      cliPath: executable,
+      pullSecretPath,
+      crcPath: path.join(root, 'missing-crc'),
+      openDashboardOnStartup: false,
+    };
+    let deployFails = true;
+    vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (_command, args = []) => {
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'aap-demo 1.0.48\n', stderr: '' };
+      if (args.includes('status')) return { exitCode: 0, stdout: 'Cluster: running', stderr: '' };
+      if (args.includes('deploy')) {
+        if (deployFails) throw new Error('Could not create the PVCs ... AlreadyExists');
+        return { exitCode: 0, stdout: 'Deployment completed.\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    // Podman Desktop keeps these pending until the toast is dismissed.
+    window.showWarningMessage.mockImplementation((() => new Promise(() => {})) as never);
+    window.showInformationMessage.mockImplementation((() => new Promise(() => {})) as never);
+    const postMessage = vi.fn(async (_message: unknown) => true);
+    const receive = vi.fn((_handler: (message: unknown) => Promise<void>) => ({ dispose() {} }));
+    vi.mocked(window.createWebviewPanel).mockReturnValue({
+      webview: { postMessage, onDidReceiveMessage: receive },
+      onDidDispose: (callback: () => void) => ({ dispose: callback }),
+    } as never);
+    const types = (): string[] => postMessage.mock.calls.map(([m]) => (m as { type: string }).type);
+    const subscriptions: Array<{ dispose?: () => void }> = [];
+    try {
+      await activate({ extensionUri: { fsPath: root }, subscriptions } as never);
+      await mockPodmanDesktopState.commandHandlers.get('aap-demo.openDashboard')?.();
+      const dispatch = receive.mock.calls[0][0];
+
+      await dispatch({ type: 'run', action: 'deploy' });
+      expect(types()).toContain('command-error');
+      expect(types()).toContain('action-finished');
+      expect(window.showWarningMessage).toHaveBeenCalled();
+
+      // Lock is free: a second deploy runs instead of being rejected as already running.
+      deployFails = false;
+      postMessage.mockClear();
+      await dispatch({ type: 'run', action: 'deploy' });
+      expect(types()).toContain('command-result');
+      expect(types()).not.toContain('command-error');
+      expect(types()).toContain('action-finished');
+
+      // Status messages carry the authoritative busy state.
+      await vi.waitFor(() => {
+        const statuses = postMessage.mock.calls.map(([m]) => m as { type: string; busy?: unknown })
+          .filter(m => m.type === 'status');
+        expect(statuses.length).toBeGreaterThan(0);
+        expect(statuses.at(-1)?.busy).toEqual({ lifecycleAction: undefined, addons: [], batchActive: false });
+      });
+    } finally {
+      for (const subscription of subscriptions) subscription.dispose?.();
+    }
+  });
+
   it('passes a pull secret found at the legacy location to the CLI when no path is configured', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-legacy-secret-'));
     temporaryRoots.push(root);

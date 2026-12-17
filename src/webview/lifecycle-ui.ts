@@ -37,6 +37,33 @@ export class LifecyclePendingState {
   }
 }
 
+/** Pending state younger than this is never cleared by reconciliation (click vs. host start race). */
+export const BUSY_RECONCILE_GRACE_MS = 5000;
+
+/**
+ * Decides whether the webview's pending state is stale: the host reports
+ * nothing running, the webview still thinks something is, and that pending
+ * state began long enough ago that the host must have started by now.
+ */
+export class BusyReconciler {
+  private begunAt: number | undefined;
+
+  /** Call whenever the webview begins a lifecycle/add-on/batch request. */
+  markBegun(now: number = Date.now()): void {
+    this.begunAt = now;
+  }
+
+  shouldClear(
+    host: { lifecycleAction?: string; addons?: string[]; batchActive?: boolean } | undefined,
+    localBusy: boolean,
+    now: number = Date.now(),
+  ): boolean {
+    if (!host || !localBusy) return false;
+    if (host.lifecycleAction || host.batchActive || (host.addons?.length ?? 0) > 0) return false;
+    return this.begunAt === undefined || now - this.begunAt > BUSY_RECONCILE_GRACE_MS;
+  }
+}
+
 const originalLabels = new WeakMap<object, string>();
 
 /** Record the label to restore (used when a label changes while pending, e.g. the idle toggle). */

@@ -233,13 +233,29 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     }
     return legacyCredentials;
   };
+  // Podman Desktop may keep these promises pending until the toast is dismissed, so purely
+  // informational notifications must never be awaited (they would hold locks and pending UI).
+  const notifyInformation = (message: string): void => {
+    try {
+      void Promise.resolve(extensionApi.window.showInformationMessage(message)).catch(() => {});
+    } catch {
+      // ignore
+    }
+  };
+  const notifyWarning = (message: string): void => {
+    try {
+      void Promise.resolve(extensionApi.window.showWarningMessage(message)).catch(() => {});
+    } catch {
+      // ignore
+    }
+  };
   const saveSubscriptionCredentials = async (username: string, password: string): Promise<void> => {
     const contents = formatSubscriptionCredentials(username, password);
     try {
       await extensionContext.secrets.store(subscriptionCredentialsSecretKey, contents);
     } catch {
       await saveHostFile(runner, subscriptionCredentialsFile, settings.pathValue, process.env, contents);
-      await extensionApi.window.showWarningMessage(
+      notifyWarning(
         'Podman Desktop secure storage is unavailable. The Red Hat credentials were saved in the protected local credentials file instead.',
       );
       return;
@@ -391,7 +407,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       );
       if (replace !== 'Replace credentials') return true;
     } else {
-      await extensionApi.window.showWarningMessage(missingSubscriptionWarningMessage);
+      notifyWarning(missingSubscriptionWarningMessage);
     }
 
     const username = await extensionApi.window.showInputBox({
@@ -418,18 +434,18 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         try {
           await service.saveRedHatSubscriptionLogin(username, password);
         } catch {
-          await extensionApi.window.showWarningMessage(
+          notifyWarning(
             'Credentials were saved for this extension, but not in aap-demo’s OS credential store. Unlock the credential store and retry if you want the CLI to reuse them automatically.',
           );
         }
       }
-      await extensionApi.window.showInformationMessage(
+      notifyInformation(
         'Red Hat subscription credentials saved. Attaching the subscription now.',
       );
       return true;
     } catch (error) {
       const message = formatCommandError(error);
-      await extensionApi.window.showWarningMessage(`Could not save Red Hat subscription credentials: ${message}`);
+      notifyWarning(`Could not save Red Hat subscription credentials: ${message}`);
       return false;
     }
   };
@@ -640,7 +656,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           ? `An add-on run is in progress; ${actionLabel} was ignored. Wait for it to finish and try again.`
           : `AAP Demo ${addonRunGuard.activeLifecycleAction ?? 'action'} is already running; ${actionLabel} was ignored.`;
         await postDashboardMessage({ type: 'command-error', action, message });
-        if (!panel) await extensionApi.window.showInformationMessage(message);
+        if (!panel) notifyInformation(message);
       }
     } finally {
       // Always release the webview pending state, including dropped duplicates.
@@ -675,7 +691,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       await postDashboardMessage({ type: 'cli-missing' });
       await refreshPrerequisites();
       if (!panel && action !== 'status') {
-        await extensionApi.window.showWarningMessage(message);
+        notifyWarning(message);
       }
       return;
     }
@@ -683,7 +699,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (action === 'trust-ca' && !await supportsTrustCa()) {
       const message = 'The configured aap-demo CLI does not advertise the trust-ca recovery command in --help.';
       await postDashboardMessage({ type: 'command-error', action, message });
-      await extensionApi.window.showWarningMessage(message);
+      notifyWarning(message);
       return;
     }
     if (action === 'trust-ca' && process.platform === 'darwin') {
@@ -694,13 +710,13 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           action,
           message: 'A terminal opened for Fix SSL. Approve the macOS password or Keychain prompt there, then fully quit and reopen your browser.',
         });
-        await extensionApi.window.showInformationMessage(
+        notifyInformation(
           'A terminal opened for AAP Demo Fix SSL. Approve the macOS prompt there.',
         );
       } catch (error) {
         const message = formatCommandError(error);
         await postDashboardMessage({ type: 'command-error', action, message });
-        await extensionApi.window.showWarningMessage(`AAP Demo ${actionLabel} failed: ${message}`);
+        notifyWarning(`AAP Demo ${actionLabel} failed: ${message}`);
       }
       return;
     }
@@ -714,7 +730,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           return;
         }
         if (!isValidPullSecret(enteredPullSecret.trim())) {
-          await extensionApi.window.showWarningMessage(
+          notifyWarning(
             'The Red Hat pull secret must be valid JSON containing an auths object.',
           );
           await runAction('status');
@@ -732,7 +748,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         } catch (error) {
           const message = formatCommandError(error);
           await postDashboardMessage({ type: 'command-error', action, message });
-          await extensionApi.window.showWarningMessage(`Could not save the Red Hat pull secret: ${message}`);
+          notifyWarning(`Could not save the Red Hat pull secret: ${message}`);
           await runAction('status');
           return;
         }
@@ -751,7 +767,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         if (panel) {
           await postDashboardMessage({ type: 'deploy-prerequisites', message: resourceMessage });
         } else {
-          await extensionApi.window.showWarningMessage(settingsMessage);
+          notifyWarning(settingsMessage);
         }
         return;
       }
@@ -850,6 +866,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           supportsTrustCa: Boolean(panel && status.cluster.state === 'running' && status.ingressCaTrust
             && status.ingressCaTrust !== 'trusted' && await supportsTrustCa()),
           supportsDeployAllAddons: process.platform !== 'win32',
+          busy: addonRunGuard.busySnapshot(),
         });
         await refreshPrerequisites();
         return;
@@ -883,10 +900,10 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             stream: 'stderr',
             text: `Red Hat subscription attachment failed: ${message}\n`,
           });
-          await extensionApi.window.showWarningMessage(`Red Hat subscription attachment failed: ${message}`);
+          notifyWarning(`Red Hat subscription attachment failed: ${message}`);
         }
       }
-      await extensionApi.window.showInformationMessage(completionMessage);
+      notifyInformation(completionMessage);
       void runAction('status');
     } catch (error) {
       if (action === 'deploy' && error instanceof CommandExecutionError) {
@@ -900,7 +917,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
                 stream: 'stdout',
                 text: `${subscriptionMessage}\nRetry Deploy to finish the deployment.\n`,
               });
-              await extensionApi.window.showInformationMessage(
+              notifyInformation(
                 `${subscriptionMessage} Retry Deploy to finish the deployment.`,
               );
               void runAction('status');
@@ -913,7 +930,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       }
       const message = formatAapDemoActionError(action, formatCommandError(error), process.platform, resolveCliPath());
       await postDashboardMessage({ type: 'command-error', action, message });
-      await extensionApi.window.showWarningMessage(`AAP Demo ${actionLabel} failed: ${message}`);
+      notifyWarning(`AAP Demo ${actionLabel} failed: ${message}`);
     }
   };
 
@@ -988,12 +1005,12 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       invalidateCliProbes();
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
       if (mode === 'install') await refreshPrerequisites();
-      await extensionApi.window.showInformationMessage(`aap-demo ${verb}. Refreshing status.`);
+      notifyInformation(`aap-demo ${verb}. Refreshing status.`);
       await runAction('status');
     } catch (error) {
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action, message });
-      await extensionApi.window.showWarningMessage(`aap-demo ${mode} failed: ${message}`);
+      notifyWarning(`aap-demo ${mode} failed: ${message}`);
     }
   };
 
@@ -1112,7 +1129,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     } catch (error) {
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action: 'install-cli', message });
-      await extensionApi.window.showWarningMessage(`aap-demo setup failed: ${message}`);
+      notifyWarning(`aap-demo setup failed: ${message}`);
     } finally {
       pythonCliInstallInProgress = false;
     }
@@ -1135,7 +1152,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       ...readiness.installGuidance,
     ].join('\n');
     const posted = await postDashboardMessage({ type: 'python-cli-install-failed', stage: 'pipx', message });
-    if (!posted) await extensionApi.window.showWarningMessage(message);
+    if (!posted) notifyWarning(message);
   };
   const runUpdate = async (): Promise<void> => runCliMaintenance('update');
 
@@ -1167,7 +1184,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       pendingExtensionSourceOperation = undefined;
       await postDashboardMessage({ type: 'command-result', action, stdout: result.stdout, stderr: result.stderr });
       await postDashboardMessage({ type: 'extension-setup-complete', path: checkoutPath });
-      await extensionApi.window.showInformationMessage(
+      notifyInformation(
         'Local extension source is ready. Add it from Extensions → Local Extensions when you are ready to switch.',
       );
     } catch (error) {
@@ -1188,7 +1205,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       pendingExtensionSourceOperation = undefined;
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action, message });
-      await extensionApi.window.showWarningMessage(`Extension setup failed: ${message}`);
+      notifyWarning(`Extension setup failed: ${message}`);
     }
   };
 
@@ -1243,7 +1260,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
     if (unsupportedMessage) {
       await postDashboardMessage({ type: 'command-error', action, addon, message: unsupportedMessage });
       if (showNotifications) {
-        await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${unsupportedMessage}`);
+        notifyWarning(`AAP Demo add-on ${addon} failed: ${unsupportedMessage}`);
       }
       return false;
     }
@@ -1274,7 +1291,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           const message = formatCommandError(error);
           await postDashboardMessage({ type: 'command-error', action, addon, message });
           if (showNotifications) {
-            await extensionApi.window.showWarningMessage(`Could not save the Private Automation Hub token: ${message}`);
+            notifyWarning(`Could not save the Private Automation Hub token: ${message}`);
           }
           await runAction('status');
           return false;
@@ -1344,7 +1361,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             ? ' with no AI'
             : '';
       if (showNotifications) {
-        await extensionApi.window.showInformationMessage(
+        notifyInformation(
           `AAP Demo add-on ${addon}${action === 'enable' ? providerLabel : ''} ${action}d.`,
         );
       }
@@ -1354,7 +1371,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       const message = formatCommandError(error);
       await postDashboardMessage({ type: 'command-error', action, addon, message });
       if (showNotifications) {
-        await extensionApi.window.showWarningMessage(`AAP Demo add-on ${addon} failed: ${message}`);
+        notifyWarning(`AAP Demo add-on ${addon} failed: ${message}`);
       }
       await runAction('status');
       return false;
@@ -1389,9 +1406,9 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       : `Deployed all ${succeeded.length} add-ons.`;
     await postDashboardMessage({ type: 'addon-batch-result', succeeded, failed, message });
     if (failed.length) {
-      await extensionApi.window.showWarningMessage(`AAP Demo add-ons: ${message}`);
+      notifyWarning(`AAP Demo add-ons: ${message}`);
     } else {
-      await extensionApi.window.showInformationMessage(`AAP Demo add-ons: ${message}`);
+      notifyInformation(`AAP Demo add-ons: ${message}`);
     }
   };
 
@@ -1464,7 +1481,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             return;
           }
           if (!isValidPullSecret(enteredPullSecret.trim())) {
-            await extensionApi.window.showWarningMessage(
+            notifyWarning(
               'The Red Hat pull secret must be valid JSON containing an auths object.',
             );
             await refreshPrerequisites();
@@ -1481,7 +1498,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
           } catch (error) {
             const messageText = formatSubscriptionAttachmentError(error);
             await postDashboardMessage({ type: 'command-error', message: messageText });
-            await extensionApi.window.showWarningMessage(`Could not save the Red Hat pull secret: ${messageText}`);
+            notifyWarning(`Could not save the Red Hat pull secret: ${messageText}`);
           }
           await refreshPrerequisites();
         } else if (message.type === 'setup-extension') {
@@ -1502,7 +1519,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             await extensionApi.navigation.navigateToResources();
           } catch (error) {
             console.error('[aap-demo] Could not open the Extensions catalog or Podman Desktop Resources:', error);
-            await extensionApi.window.showWarningMessage(
+            notifyWarning(
               'Could not open the Extensions catalog. Open the Extensions catalog and search for OpenShift Local.',
             );
           }
@@ -1517,9 +1534,9 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
                 text: `${subscriptionMessage}\n`,
               });
               if (skipped) {
-                await extensionApi.window.showWarningMessage(subscriptionMessage);
+                notifyWarning(subscriptionMessage);
               } else {
-                await extensionApi.window.showInformationMessage(subscriptionMessage);
+                notifyInformation(subscriptionMessage);
               }
             }
           } catch (error) {
@@ -1529,7 +1546,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
               action: 'attach-subscription',
               message: messageText,
             });
-            await extensionApi.window.showWarningMessage(
+            notifyWarning(
               `Red Hat subscription attachment failed: ${messageText}`,
             );
           } finally {
@@ -1592,7 +1609,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
             await openExternalUrl(message.url, runner, settings.pathValue, process.env);
           } catch (error) {
             console.error(`[aap-demo] Could not open ${message.url}`, error);
-            await extensionApi.window.showWarningMessage(`Could not open ${message.url}`);
+            notifyWarning(`Could not open ${message.url}`);
           }
         } else if (message.type === 'pah-token-response') {
           return;

@@ -22,6 +22,7 @@ import {
 import { isLifecycleAction } from '../addon-run-guard';
 import {
   LifecyclePendingState,
+  BusyReconciler,
   applyLifecyclePending,
   rememberButtonLabel,
   type LifecycleButtonEntry,
@@ -38,6 +39,7 @@ interface DashboardStatusMessage {
   status: AapDemoStatus;
   supportsTrustCa: boolean;
   supportsDeployAllAddons: boolean;
+  busy?: { lifecycleAction?: string; addons: string[]; batchActive: boolean };
 }
 
 interface DashboardPrerequisitesMessage {
@@ -169,6 +171,7 @@ let deployAllAddonsInProgress = false;
 const pendingAddons = new Set<string>();
 const lifecyclePending = new LifecyclePendingState();
 const lifecycleButtons: LifecycleButtonEntry[] = [];
+const busyReconciler = new BusyReconciler();
 
 function refreshLifecycleButtons(): void {
   applyLifecyclePending(
@@ -500,6 +503,16 @@ function renderCredentials(status: AapDemoStatus): void {
   }
 }
 
+/** Heals stuck pending UI when the host reports it is idle (see BusyReconciler). */
+function reconcileBusyState(busy: DashboardStatusMessage['busy']): void {
+  const localBusy = lifecyclePending.action !== undefined || pendingAddons.size > 0 || deployAllAddonsInProgress;
+  if (!busyReconciler.shouldClear(busy, localBusy)) return;
+  lifecyclePending.finish();
+  pendingAddons.clear();
+  clearBatchState();
+  refreshLifecycleButtons();
+}
+
 function clearBatchState(): void {
   deployAllAddonsInProgress = false;
   batchAddons.clear();
@@ -558,6 +571,7 @@ function renderAddons(status: AapDemoStatus): void {
         button.addEventListener('click', () => {
           if (deployAllAddonsInProgress || lifecycleBusy || pendingAddons.has('ao')) return;
           pendingAddons.add('ao');
+          busyReconciler.markBegun();
           if (statusSummary) statusSummary.textContent = `Enabling ${choice.label}...`;
           if (latestAddonStatus) renderAddons(latestAddonStatus);
           postToHost({
@@ -585,6 +599,7 @@ function renderAddons(status: AapDemoStatus): void {
       button.addEventListener('click', () => {
         if (deployAllAddonsInProgress || lifecyclePending.action || pendingAddons.has(addon.name)) return;
         pendingAddons.add(addon.name);
+        busyReconciler.markBegun();
         if (latestAddonStatus) renderAddons(latestAddonStatus);
         postToHost({ type: 'addon', action: presentation.action, addon: addon.name });
       });
@@ -748,6 +763,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action]
     if (!action) return;
     if (isLifecycleAction(action)) {
       if (deployAllAddonsInProgress || pendingAddons.size > 0 || !lifecyclePending.tryBegin(action)) return;
+      busyReconciler.markBegun();
       refreshLifecycleButtons();
       if (latestAddonStatus) renderAddons(latestAddonStatus);
     }
@@ -762,6 +778,7 @@ if (idleToggle) lifecycleButtons.push({ action: 'idle', button: idleToggle });
 
 idleToggle?.addEventListener('click', () => {
   if (deployAllAddonsInProgress || pendingAddons.size > 0 || !lifecyclePending.tryBegin('idle')) return;
+  busyReconciler.markBegun();
   const requestedIdleState = idleState;
   idleState = !idleState;
   // The label to restore after the run is the post-toggle one.
@@ -832,6 +849,7 @@ deployAllAddonsButton?.addEventListener('click', () => {
   if (!addons.length) return;
 
   deployAllAddonsInProgress = true;
+  busyReconciler.markBegun();
   batchAddons.clear();
   for (const name of addons) batchAddons.add(name);
   renderAddons(latestAddonStatus);
@@ -892,6 +910,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.type === 'status') {
+    reconcileBusyState(message.busy);
     renderStatus(message.status, message.supportsTrustCa, message.supportsDeployAllAddons);
     return;
   }

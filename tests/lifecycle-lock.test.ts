@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { AddonRunGuard, isLifecycleAction } from '../src/addon-run-guard';
 import {
   LifecyclePendingState,
+  BusyReconciler,
+  BUSY_RECONCILE_GRACE_MS,
   applyLifecyclePending,
   rememberButtonLabel,
   type LifecycleButton,
@@ -137,5 +139,40 @@ describe('webview lifecycle pending helpers', () => {
     applyLifecyclePending(entries, undefined);
     expect(idle.textContent).toBe('Wake AAP');
     expect(idle.disabled).toBe(false);
+  });
+});
+
+describe('busy-state reconciliation', () => {
+  it('reports the guard busy snapshot', () => {
+    const guard = new AddonRunGuard();
+    expect(guard.busySnapshot()).toEqual({ lifecycleAction: undefined, addons: [], batchActive: false });
+    guard.tryStartLifecycle('deploy');
+    expect(guard.busySnapshot().lifecycleAction).toBe('deploy');
+    guard.finishLifecycle();
+    guard.tryStartAddon('fleet');
+    expect(guard.busySnapshot().addons).toEqual(['fleet']);
+    guard.finishAddon('fleet');
+    guard.tryStartBatch();
+    expect(guard.busySnapshot().batchActive).toBe(true);
+  });
+
+  it('clears stuck pending state once the grace period has passed', () => {
+    const r = new BusyReconciler();
+    r.markBegun(1000);
+    const idle = { addons: [], batchActive: false };
+    expect(r.shouldClear(idle, true, 1000 + BUSY_RECONCILE_GRACE_MS + 1)).toBe(true);
+  });
+
+  it('does not clear a fresh pending state, a busy host or an idle webview', () => {
+    const r = new BusyReconciler();
+    r.markBegun(1000);
+    const idle = { addons: [], batchActive: false };
+    expect(r.shouldClear(idle, true, 1000 + 500)).toBe(false);
+    const late = 1000 + BUSY_RECONCILE_GRACE_MS + 1;
+    expect(r.shouldClear({ lifecycleAction: 'deploy', addons: [], batchActive: false }, true, late)).toBe(false);
+    expect(r.shouldClear({ addons: ['fleet'], batchActive: false }, true, late)).toBe(false);
+    expect(r.shouldClear({ addons: [], batchActive: true }, true, late)).toBe(false);
+    expect(r.shouldClear(idle, false, late)).toBe(false);
+    expect(r.shouldClear(undefined, true, late)).toBe(false);
   });
 });

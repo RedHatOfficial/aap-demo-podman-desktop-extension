@@ -18,6 +18,12 @@ export function isLifecycleAction(action: string): boolean {
   return LIFECYCLE_ACTIONS.has(action);
 }
 
+export interface HostBusyState {
+  lifecycleAction?: string;
+  addons: string[];
+  batchActive: boolean;
+}
+
 /** Host-side guard so lifecycle actions, add-on runs and batches never overlap. */
 export class AddonRunGuard {
   private readonly active = new Set<string>();
@@ -53,6 +59,15 @@ export class AddonRunGuard {
 
   finishLifecycle(): void {
     this.lifecycle = undefined;
+  }
+
+  /** Authoritative busy state, sent with every status message so the webview can self-heal. */
+  busySnapshot(): HostBusyState {
+    return {
+      lifecycleAction: this.lifecycle,
+      addons: [...this.active],
+      batchActive: this.batchActive,
+    };
   }
 
   get isBatchActive(): boolean {
