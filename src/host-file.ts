@@ -72,6 +72,40 @@ export async function readHostFile(
   }
 }
 
+export async function readHostFileBuffer(
+  executor: CommandExecutor,
+  filePath: string,
+  pathValue: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): Promise<Buffer | undefined> {
+  if (!environment.FLATPAK_ID) {
+    try {
+      const stats = lstatSync(filePath);
+      if (!stats.isFile() || stats.isSymbolicLink() || stats.size === 0) return undefined;
+      return readFileSync(filePath);
+    } catch {
+      return undefined;
+    }
+  }
+
+  const command = resolveHostCommand('/bin/sh', pathValue, environment);
+  if (!command.argsPrefix.includes('--host')) return undefined;
+  try {
+    const result = await executor.run(command.command, [
+      ...command.argsPrefix,
+      '-c',
+      'test -f "$1" && test ! -L "$1" && test -s "$1" && base64 < "$1"',
+      'aap-demo-manifest',
+      filePath,
+    ]);
+    if (!result.stdout.trim()) return undefined;
+    const contents = Buffer.from(result.stdout, 'base64');
+    return contents.length ? contents : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function saveHostFile(
   executor: CommandExecutor,
   filePath: string,
@@ -132,4 +166,38 @@ export async function saveHostFile(
     ],
     { input: contents },
   );
+}
+
+export async function deleteHostFile(
+  executor: CommandExecutor,
+  filePath: string,
+  pathValue: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (!environment.FLATPAK_ID) {
+    let stats;
+    try {
+      stats = lstatSync(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+      throw new Error(`Refusing to delete a non-regular credential file: ${filePath}`);
+    }
+    unlinkSync(filePath);
+    return;
+  }
+
+  const command = resolveHostCommand('/bin/sh', pathValue, environment);
+  if (!command.argsPrefix.includes('--host')) {
+    throw new Error('Cannot access the host filesystem from Flatpak: flatpak-spawn is unavailable.');
+  }
+  await executor.run(command.command, [
+    ...command.argsPrefix,
+    '-c',
+    'if [ -e "$1" ] || [ -L "$1" ]; then if [ -f "$1" ] && [ ! -L "$1" ]; then rm -f -- "$1"; else exit 1; fi; fi',
+    'aap-demo-token',
+    filePath,
+  ]);
 }

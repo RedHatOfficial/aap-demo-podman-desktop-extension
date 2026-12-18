@@ -31,10 +31,6 @@
         "title": "AAP Demo: Update aap-demo CLI"
       },
       {
-        "command": "aap-demo.updateExtension",
-        "title": "AAP Demo: Update local extension"
-      },
-      {
         "command": "aap-demo.create",
         "title": "AAP Demo: Create Cluster"
       },
@@ -80,6 +76,12 @@
           "default": "",
           "description": "Path to the Red Hat pull-secret.txt file."
         },
+        "aap-demo.subscriptionManifestPath": {
+          "type": "string",
+          "format": "file",
+          "default": "",
+          "description": "Optional path to a Red Hat Ansible Automation Platform subscription manifest (.zip). When set, the Add Red Hat subscription action uploads this manifest instead of prompting for Red Hat account credentials."
+        },
         "aap-demo.cpus": {
           "type": "integer",
           "minimum": 8,
@@ -100,7 +102,7 @@
         "aap-demo.installLocation": {
           "type": "string",
           "default": "~/.aap-demo/aap-demo",
-          "description": "Directory where the aap-demo repository is cloned and installed. The default keeps source under ~/.aap-demo/aap-demo and CLI data under ~/.aap-demo."
+          "description": "Deprecated. Packaged CLI installations use pipx. Existing source directories and CLI data are preserved."
         },
         "aap-demo.extensionInstallLocation": {
           "type": "string",

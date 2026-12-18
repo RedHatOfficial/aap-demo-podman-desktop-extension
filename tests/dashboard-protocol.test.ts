@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDashboardMessage, safeExternalUrl, unwrapDashboardMessage } from '../src/dashboard-protocol';
+import { isDashboardMessage, isDashboardRequestMessage, safeExternalUrl, unwrapDashboardMessage } from '../src/dashboard-protocol';
 
 describe('safeExternalUrl', () => {
   it('returns only normalized HTTP(S) URLs for external navigation', () => {
@@ -23,16 +23,54 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'run', action: 'trust-ca' })).toBe(true);
   });
 
+  it('accepts a batch enable request with an AO provider when AO is included', () => {
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet', 'ao'],
+      aoLlmProvider: 'ollama',
+    })).toBe(true);
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet'],
+    })).toBe(true);
+  });
+
+  it('rejects empty, duplicate, or incomplete batch add-on requests', () => {
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: [] })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['fleet', 'fleet'] })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['ao'] })).toBe(false);
+    expect(isDashboardMessage({
+      type: 'deploy-all-addons',
+      addons: ['fleet'],
+      aoLlmProvider: 'external',
+    })).toBe(false);
+    expect(isDashboardMessage({ type: 'deploy-all-addons', addons: ['fleet', 1] })).toBe(false);
+  });
+
   it('accepts an install CLI request from the dashboard', () => {
     expect(isDashboardMessage({ type: 'install-cli' })).toBe(true);
+    expect(isDashboardMessage({ type: 'check-python-cli' })).toBe(true);
+  });
+
+  it.each([
+    'python-cli-install-progress',
+    'python-cli-install-needs-refresh',
+    'python-cli-install-complete',
+    'python-cli-install-failed',
+  ])('accepts a typed host message for %s', type => {
+    const message = { type, stage: 'pipx', message: 'Pipx setup message' };
+    expect(isDashboardMessage(message)).toBe(true);
+    expect(isDashboardRequestMessage(message)).toBe(false);
+    expect(isDashboardMessage({ ...message, stage: 'crc' })).toBe(false);
+    expect(isDashboardMessage({ ...message, message: undefined })).toBe(false);
   });
 
   it('accepts an update CLI request from the dashboard', () => {
     expect(isDashboardMessage({ type: 'update-cli' })).toBe(true);
   });
 
-  it('accepts a local extension update request from the dashboard', () => {
-    expect(isDashboardMessage({ type: 'update-extension' })).toBe(true);
+  it('rejects the removed local extension update request', () => {
+    expect(isDashboardMessage({ type: 'update-extension' })).toBe(false);
   });
 
   it('accepts local extension setup and runtime recovery requests', () => {
@@ -51,8 +89,27 @@ describe('isDashboardMessage', () => {
     expect(isDashboardMessage({ type: 'pull-secret-response', pullSecret: 42 })).toBe(false);
   });
 
+  it('validates subscription credentials responses', () => {
+    const base = { type: 'subscription-credentials-response', requestId: 'r1' };
+    expect(isDashboardMessage({ ...base, username: 'a@b.c', password: 'secret' })).toBe(true);
+    expect(isDashboardMessage(base)).toBe(true);
+    expect(isDashboardMessage({ type: base.type, username: 'a', password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, requestId: '' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a' })).toBe(false);
+    expect(isDashboardMessage({ ...base, password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 1, password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: '  ', password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a', password: '' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a'.repeat(257), password: 'b' })).toBe(false);
+    expect(isDashboardMessage({ ...base, username: 'a', password: 'b'.repeat(1025) })).toBe(false);
+  });
+
   it('accepts a dashboard request to add a pull secret', () => {
     expect(isDashboardMessage({ type: 'request-pull-secret' })).toBe(true);
+  });
+
+  it('accepts a dashboard request to add a subscription', () => {
+    expect(isDashboardMessage({ type: 'attach-subscription' })).toBe(true);
   });
 
   it('accepts the fixed OpenShift Local install handoff request', () => {

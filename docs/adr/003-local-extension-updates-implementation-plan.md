@@ -6,6 +6,11 @@
 > prerequisite refinements, Flatpak host-tool delegation, and CRC cache `oc`
 > discovery described below.
 
+> Historical note (2026-12-14): the dashboard **Update extension** action and
+> its Command Palette command were removed. The one-time setup action remains;
+> local development updates use `git pull`, `npm run dev:local`, or
+> `npm run dev:watch` as described in the README.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` or `superpowers:subagent-driven-development` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give developers testing the custom OCI extension a temporary local-source setup/update path, including a clear offer to install missing Node.js/npm; retire this bridge when catalog distribution becomes the supported user path.

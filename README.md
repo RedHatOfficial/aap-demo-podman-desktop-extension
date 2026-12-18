@@ -30,6 +30,19 @@ the repository under **Extensions → Local Extensions → Add a local folder
 extension...**. The OCI image workflow is intended for an image pushed to a
 reachable registry.
 
+## Requirements
+
+The `aap-demo` CLI is a Python package installed and updated with pipx. On
+Windows, the guided setup installs Python 3.13 when needed. On macOS and Linux,
+use the Python version supported by your host; current pipx requires Python
+3.11 or newer, while `aap-demo` supports Python 3.9 or newer. Install pipx using
+the host's package manager or the
+[official pipx instructions](https://pipx.pypa.io/stable/installation/), then
+run `pipx ensurepath` and restart the terminal or Podman Desktop so it sees the
+updated PATH. The dashboard's **Install aap-demo** action shows platform
+specific pipx guidance when pipx is missing. For the guided Windows setup, see
+[Windows Python setup](docs/windows-python-setup.md).
+
 ## OpenShift Local (CRC) requirements
 
 AAP Demo runs on OpenShift Local (CRC). Install the **OpenShift Local** extension
@@ -41,12 +54,15 @@ dashboard, then refresh AAP Demo's prerequisites. AAP Demo does not install CRC
 or accept Podman Desktop prompts on your behalf. See the
 [OpenShift Local installation guide](https://podman-desktop.io/docs/openshift/openshift-local).
 
-You also need a Red Hat pull secret. AAP Demo looks for a pull secret under
-`~/.aap-demo` by default. To use another file, set `aap-demo.pullSecretPath`.
+You also need a Red Hat pull secret. AAP Demo first looks for
+`~/.config/aap-demo/pull-secret.txt`, then checks its existing
+`~/.aap-demo/pull-secret.txt`, `pull-secret.json`, and `pull-secret` paths. To
+use another file, set `aap-demo.pullSecretPath`.
 
-CRC needs at least **8 CPUs** and **16 GiB of memory**. AAP Demo defaults to
-**8 CPUs** and **24 GiB**; configure `aap-demo.cpus` and `aap-demo.memory` if
-needed.
+CRC requires at least **8 CPUs** and **16 GiB of memory**. The project
+recommends having about **8 processors and 24 GiB of memory available**; AAP
+Demo defaults to allocating **8 CPUs** and **24 GiB**. Configure
+`aap-demo.cpus` and `aap-demo.memory` if needed.
 
 ## Use AAP Demo
 
@@ -107,23 +123,32 @@ After setup succeeds, remove the OCI extension from **Extensions → Installed**
 and add the reported checkout under **Extensions → Local Extensions**. This
 one-time switch is manual because Podman Desktop does not provide a supported
 API for an extension to replace itself. Once the local extension is running,
-use **Update extension** in the Status box to pull, reinstall dependencies, and
-rebuild it. Stop and start the local extension afterward so Podman Desktop loads
-the rebuilt backend and webview.
+pull source changes in the checkout with Git. Run `npm run dev:local` for a
+one-time build or `npm run dev:watch` while developing. Stop and start the local
+extension afterward so Podman Desktop loads the rebuilt backend and webview.
 
-The extension source checkout and the `aap-demo` CLI checkout are independent:
-`aap-demo.extensionInstallLocation` controls the former, while
-`aap-demo.installLocation` controls the latter. This workflow is intended for
-development and is not required for catalog-distributed installations.
+The extension source checkout is independent of the packaged `aap-demo` CLI.
+`aap-demo.extensionInstallLocation` controls this development checkout.
+`aap-demo.installLocation` is a deprecated compatibility setting; it does not
+select the pipx package location, and the CLI installer leaves any existing
+source directory untouched. This workflow is intended for development and is
+not required for catalog-distributed installations.
 
 ## Install the aap-demo CLI
 
-If the CLI is missing, click **Install aap-demo** in the **Status** box. You can
-also run **AAP Demo: Install aap-demo CLI** from the F1 Command Palette.
+If the CLI is missing and pipx is available, click **Install aap-demo** in the
+**Status** box to install the Python package with pipx. You can also run
+**AAP Demo: Install aap-demo CLI** from the F1 Command Palette. On Windows, the
+guided setup can install Python 3.13 and pipx first. On macOS and Linux, follow
+the displayed pipx guidance, open a fresh terminal or restart Podman Desktop,
+then retry the install action.
 
 ## Updating
 
-Select **Update aap-demo** in the Status box to update the CLI.
+Select **Update aap-demo** in the Status box to run `pipx upgrade aap-demo`.
+The button is available when the default CLI is confirmed to belong to pipx;
+legacy checkout wrappers and custom `aap-demo.cliPath` executables are not
+used as package updaters.
 
 See the [release notes](RELEASE_NOTES.md) for recent changes and improvements.
 
@@ -139,8 +164,12 @@ tag. To install a newly published image, uninstall the extension from
 - If Podman Desktop is installed as a Flatpak, host commands and credential
   files require `flatpak-spawn --host`. The extension does not fall back to
   writing host credentials inside the sandbox.
-- If the dashboard reports unsafe SSL, use **Fix SSL** and approve the
-  certificate or Keychain prompt.
+- **Fix SSL** appears only when the configured CLI advertises its `trust-ca`
+  recovery command. The currently published Python package does not expose
+  that command; upstream release support is tracked in
+  [aap-demo issue #476](https://github.com/RedHatOfficial/aap-demo/issues/476).
+  The `trust.install_ca` setting controls CA installation during deployment;
+  setting it does not provide a standalone repair command.
 - If the CLI is not found after installation, restart Podman Desktop.
 - On Windows, install Git for Windows if prompted: `winget install --id Git.Git -e`.
 

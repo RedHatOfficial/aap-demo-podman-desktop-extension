@@ -46,6 +46,30 @@ checks still inspect the real host, so missing CRC or pull-secret warnings may
 remain visible. Keep one real Podman Desktop smoke check to confirm the host
 webview bridge works.
 
+## Test the latest Python CLI checkout
+
+To test Python CLI changes, use the latest `aap-demo` source checkout, not the
+RC4 build. From the root of that checkout, create a virtual environment and
+install the checkout in editable mode so the CLI runs that source:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
+For an existing `.venv`, activate it and rerun `python -m pip install -e .`
+after updating the checkout.
+
+In Podman Desktop, open **Settings → Extensions → AAP Demo** and set
+`aap-demo.cliPath` to the absolute path of that checkout's executable. From
+the `aap-demo` checkout, print the path to copy into the setting with
+`command -v aap-demo` after activating `.venv`.
+
+Then stop and restart the AAP Demo extension from **Extensions → Local
+Extensions**, and reopen its dashboard so it reads the new setting.
+
 ## Build and open locally
 
 Build the extension outputs from this repository:
@@ -55,9 +79,26 @@ npm ci
 npm run build
 ```
 
-The first run requires the one-time Podman Desktop setup below because Podman
-Desktop does not provide a supported CLI for registering an arbitrary local
-extension folder.
+To add this local build to Podman Desktop for testing:
+
+1. Run `npm run dev:local` from this repository. This builds `dist/` and
+   `media/` and prints the repository path.
+2. In Podman Desktop, open **Settings → Preferences → Extensions** and enable
+   **Development mode**.
+3. Open **Extensions → Local Extensions** and select **Add a local folder
+   extension...**.
+4. Select this repository:
+
+   ```text
+   <repository-root>
+   ```
+
+5. Start the extension, confirm it is **ACTIVE**, and open the AAP Demo
+   dashboard. After rebuilding, stop and start the local extension to reload
+   the new backend and webview files.
+
+Podman Desktop does not provide a supported CLI for registering an arbitrary
+local extension folder, so the folder-selection step is manual.
 
 ### Repeat the local workflow with Python
 

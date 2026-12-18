@@ -182,7 +182,7 @@ export function launchRuntimeInstall(
   return launcher.launch(spec);
 }
 
-const systemTerminalLauncher: RuntimeTerminalLauncher = {
+export const systemTerminalLauncher: RuntimeTerminalLauncher = {
   launch(spec): Promise<void> {
     return new Promise((resolve, reject) => {
       const child = spawn(spec.command, spec.args, { detached: true, stdio: 'ignore' });

@@ -7,11 +7,12 @@ const source = readFileSync(resolve(__dirname, '../src/extension.ts'), 'utf8');
 describe('status polling lifetime', () => {
   it('owns one poller outside the dashboard panel lifecycle', () => {
     const openDashboard = source.indexOf("const openDashboard =");
-    const statusPoll = source.indexOf("const statusPoll = setInterval(() => void runAction('status'), 30_000);");
+    const statusPoll = source.indexOf("const statusPoll = setInterval(() => {");
 
     expect(statusPoll).toBeGreaterThanOrEqual(0);
     expect(statusPoll).toBeLessThan(openDashboard);
-    expect(source.slice(openDashboard)).not.toContain('setInterval(() => void runAction');
+    expect(source.slice(openDashboard)).not.toContain('setInterval(');
+    expect(source).toContain('if (statusRunsInFlight > 0) return;');
     expect(source).toContain('clearInterval(statusPoll)');
   });
 

@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CommandRunner, windowsCommandArguments } from '../src/command-runner';
+import { AapDemoService } from '../src/aap-demo-service';
 
 const temporaryRoots: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of temporaryRoots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -84,6 +86,16 @@ describe('CommandRunner', () => {
     const result = await new CommandRunner().run(command, ['status']);
 
     expect(result.stdout.trim()).toBe('shim-ok');
+  });
+
+  it.runIf(process.platform === 'win32')('removes the inherited Bash pull-secret name from a Windows CLI shim', async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-pull-env-'));
+    temporaryRoots.push(directory);
+    const command = path.join(directory, 'aap-demo.cmd');
+    writeFileSync(command, '@echo off\r\nif defined PULL_SECRET_PATH echo obsolete\r\necho %AAP_DEMO_PULL_SECRET%\r\n');
+    vi.stubEnv('Pull_Secret_Path', 'old-file');
+    const service = new AapDemoService(new CommandRunner(), command, { pullSecretPath: 'configured-file' });
+    expect((await service.run('status')).stdout.trim()).toBe('configured-file');
   });
 
   it('streams output chunks while the command is running', async () => {

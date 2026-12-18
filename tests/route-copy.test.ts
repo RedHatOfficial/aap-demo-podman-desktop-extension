@@ -32,3 +32,12 @@ describe('route copy behavior', () => {
     expect(isDashboardCopyResultMessage({ type: 'copy-result', requestId: 'copy-1', copied: true, resolve: 'alert' })).toBe(false);
   });
 });
+
+it('returns a label without password controls when the CLI hides a credential', () => {
+  const row = dashboardSource.slice(dashboardSource.indexOf('function renderCredentialRow('));
+  const hidden = row.slice(0, row.indexOf("document.createElement('input')"));
+  expect(hidden).toContain('if (!credential.password)');
+  expect(hidden).toContain('row.append(label, hidden)');
+  expect(hidden).toContain('return row;');
+  expect(hidden).not.toContain("createElement('button')");
+});

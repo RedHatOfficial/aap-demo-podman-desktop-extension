@@ -2,7 +2,12 @@
 
 - Status: Accepted
 - Date: 2026-10-05
-- Updated: 2026-10-07
+- Updated: 2026-12-14
+
+The initial implementation included a dashboard action that pulled and rebuilt
+the local checkout. That action and its Command Palette command have since
+been removed. The one-time OCI-to-local setup remains; developers update and
+rebuild the local checkout with Git and the repository's standard npm scripts.
 
 The implementation is documented in ADR-001 and the repository README. The
 automated checks cover source checkout safety, runtime detection/install
@@ -47,15 +52,14 @@ References: [Podman Desktop extension API](https://podman-desktop.io/api/%40podm
 While developers run the custom Quay image, offer an explicit **Set up
 local extension updates** action. It clones/builds the extension repository
 once and gives the developer the steps to replace the OCI copy with that local
-checkout. This is a one-time manual switch; subsequent development updates use
-the existing **Update extension** action, which pulls the extension checkout,
-runs `npm ci`, builds it, and asks the developer to stop/start the local
-extension. This workflow is explicitly temporary and must not be presented as
-a requirement for catalog users.
+checkout. This is a one-time manual switch. After switching, developers pull
+source changes with Git and rebuild using `npm run dev:local`, or use
+`npm run dev:watch` for active development. They restart the local extension
+when needed to load rebuilt files. This workflow is explicitly temporary and
+must not be presented as a requirement for catalog users.
 
-The separate **Install/Update aap-demo** actions continue to manage the CLI
-repository under `aap-demo.installLocation`. They do not update the extension
-source.
+The separate **Install/Update aap-demo** actions manage the Python CLI package
+with pipx. They do not update the extension source.
 
 CLI actions and install/update helper commands resolve host execution before
 spawning them. When the extension runs inside Flatpak, `aap-demo`, Git, and
@@ -110,8 +114,8 @@ build and publish the OCI image, and maintainers can submit the required
 Podman Desktop catalog entry. Podman Desktop's `extensions.autoUpdate` setting
 defaults to enabled; the catalog release process must publish the correct
 image/version metadata for that behavior to apply. Once catalog distribution
-is the supported installation path, retire the developer-only local setup and
-update actions rather than carrying them into the catalog user workflow.
+is the supported installation path, retire the developer-only local setup
+workflow rather than carrying it into the catalog user workflow.
 
 Developers may later switch from the local extension to the official catalog
 entry. Catalog onboarding and migration are not part of this development
@@ -132,8 +136,8 @@ in [ADR-004](004-flatpak-host-bridge-and-secret-handling.md).
 - Resolve normal CLI actions and host Git/Bash through the augmented PATH or
   Flatpak host delegation before running deploy, clone, pull, or install
   commands.
-- Keep CLI and extension update status/actions distinct to avoid implying that
-  updating one repository updates the other.
+- Keep the CLI package update action distinct from local extension source
+  setup and development builds.
 
 ## Out of scope
 
@@ -154,8 +158,8 @@ in [ADR-004](004-flatpak-host-bridge-and-secret-handling.md).
   recovery.
 - Test Flatpak host-tool delegation and CRC cache executable discovery.
 - Run typecheck, unit tests, and production build.
-- Manually verify the custom-OCI-to-local one-time setup and subsequent local
-  updates in Podman Desktop.
+- Manually verify the custom-OCI-to-local one-time setup and local development
+  build workflow in Podman Desktop.
 - No catalog submission or catalog-update validation is required for this
   temporary developer workflow.
 

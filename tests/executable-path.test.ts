@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   augmentPath,
+  augmentWindowsGitBashPath,
   crcCacheExecutableDirectories,
   resolveConfiguredExecutable,
   resolveExecutablePath,
@@ -41,6 +42,41 @@ describe('resolveExecutablePath', () => {
       pathExt: '.COM;.EXE;.BAT;.CMD',
       platform: 'win32',
     })).toBe(executable);
+  });
+
+  it('finds the Python Install Manager WindowsApps alias outside PATH', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-python-home-'));
+    temporaryRoots.push(home);
+    const localAppData = path.join(home, 'custom-local-app-data');
+    const aliases = path.join(localAppData, 'Microsoft', 'WindowsApps');
+    mkdirSync(aliases, { recursive: true });
+    const executable = path.join(aliases, 'py.exe');
+    writeFileSync(executable, 'python alias');
+    chmodSync(executable, 0o755);
+
+    expect(resolveExecutablePath('py', '', {
+      homeDirectory: home,
+      localAppData,
+      platform: 'win32',
+    })).toBe(executable);
+  });
+
+  it('finds pipx apps before WindowsApps aliases while explicit configured paths win', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-pipx-home-'));
+    temporaryRoots.push(home);
+    const apps = path.join(home, '.local', 'bin');
+    const localAppData = path.join(home, 'AppData', 'Local');
+    const aliases = path.join(localAppData, 'Microsoft', 'WindowsApps');
+    for (const directory of [apps, aliases]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, 'aap-demo.exe'), 'launcher');
+      chmodSync(path.join(directory, 'aap-demo.exe'), 0o755);
+    }
+    const options = { homeDirectory: home, localAppData, platform: 'win32' as const };
+
+    expect(resolveExecutablePath('aap-demo', '', options)).toBe(path.join(apps, 'aap-demo.exe'));
+    expect(resolveConfiguredExecutable(path.join(aliases, 'aap-demo.exe'), apps, options))
+      .toBe(path.join(aliases, 'aap-demo.exe'));
   });
 
   it('accepts an explicit executable path', () => {
@@ -142,6 +178,53 @@ describe('augmentPath', () => {
       path.join(os.homedir(), '.crc', 'bin'),
       path.join(os.homedir(), '.local', 'bin'),
     ]));
+  });
+});
+
+describe('augmentWindowsGitBashPath', () => {
+  const gitExecutable = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  const gitUsrBin = 'C:\\Program Files\\Git\\usr\\bin';
+
+  it('puts Git Bash and its base64 tool first for Windows add-on commands', () => {
+    const availableTools = new Set([
+      `${gitUsrBin}\\bash.exe`.toLowerCase(),
+      `${gitUsrBin}\\base64.exe`.toLowerCase(),
+    ]);
+
+    const result = augmentWindowsGitBashPath(
+      `C:\\Windows\\System32;C:\\Program Files\\Git\\cmd;${gitUsrBin}`,
+      {
+        platform: 'win32',
+        gitExecutablePath: gitExecutable,
+        fileExists: file => availableTools.has(file.toLowerCase()),
+      },
+    );
+
+    expect(result.split(';')).toEqual([
+      gitUsrBin,
+      'C:\\Windows\\System32',
+      'C:\\Program Files\\Git\\cmd',
+    ]);
+  });
+
+  it('leaves non-Windows paths unchanged', () => {
+    const originalPath = '/usr/bin:/bin';
+
+    expect(augmentWindowsGitBashPath(originalPath, {
+      platform: 'darwin',
+      gitExecutablePath: 'C:\\Program Files\\Git\\cmd\\git.exe',
+      fileExists: () => true,
+    })).toBe(originalPath);
+  });
+
+  it('leaves the Windows path unchanged if Git lacks the required tools', () => {
+    const originalPath = 'C:\\Windows\\System32';
+
+    expect(augmentWindowsGitBashPath(originalPath, {
+      platform: 'win32',
+      gitExecutablePath: gitExecutable,
+      fileExists: file => file.toLowerCase().endsWith('bash.exe'),
+    })).toBe(originalPath);
   });
 });
 

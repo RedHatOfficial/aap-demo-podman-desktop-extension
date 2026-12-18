@@ -25,7 +25,7 @@ class VersionExecutor implements CommandExecutor {
     options?: CommandRunnerOptions;
   }> = [];
 
-  constructor(private readonly result: CommandResult | Error) {}
+  constructor(private readonly result: CommandResult | Error | ((args: readonly string[]) => CommandResult)) {}
 
   async run(
     command: string,
@@ -34,7 +34,7 @@ class VersionExecutor implements CommandExecutor {
   ): Promise<CommandResult> {
     this.calls.push({ command, args, ...(options ? { options } : {}) });
     if (this.result instanceof Error) throw this.result;
-    return this.result;
+    return typeof this.result === 'function' ? this.result(args) : this.result;
   }
 }
 
@@ -51,6 +51,10 @@ describe('parseCliVersion', () => {
 
   it('removes a leading v from a version string', () => {
     expect(parseCliVersion('aap-demo v1.2.3')).toBe('1.2.3');
+  });
+
+  it('preserves the PEP 440 prerelease suffix in the published CLI banner', () => {
+    expect(parseCliVersion('aap-demo 2.0.0rc4')).toBe('2.0.0rc4');
   });
 
   it('returns unknown when no semantic version is reported', () => {
@@ -74,6 +78,23 @@ describe('detectCliVersion', () => {
     const executor = new VersionExecutor(new Error('not found'));
 
     await expect(detectCliVersion(executor, 'aap-demo')).resolves.toBe('unknown');
+  });
+
+  it('falls back to the published version subcommand on the same configured executable', async () => {
+    const executor = new VersionExecutor(args => args.at(-1) === '--version'
+      ? { exitCode: 2, stdout: '', stderr: 'invalid --version' }
+      : { exitCode: 0, stdout: 'aap-demo 2.0.0rc4', stderr: '' });
+    await expect(detectCliVersion(executor, '/custom/aap-demo')).resolves.toBe('2.0.0rc4');
+    expect(executor.calls).toEqual([
+      { command: '/custom/aap-demo', args: ['--version'] },
+      { command: '/custom/aap-demo', args: ['version'] },
+    ]);
+  });
+
+  it('does not interpret version-like diagnostics from a failed command as the installed version', async () => {
+    const executor = new VersionExecutor({ exitCode: 2, stdout: '', stderr: 'Try CLI version 2.0.0' });
+    await expect(detectCliVersion(executor, '/custom/aap-demo')).resolves.toBe('unknown');
+    expect(executor.calls.map(call => call.args)).toEqual([['--version'], ['version']]);
   });
 
   linuxIt('detects the CLI version through the host when Podman Desktop is sandboxed as a Flatpak', async () => {
@@ -125,5 +146,20 @@ describe('detectCliVersion', () => {
         '--version',
       ],
     }]);
+  });
+
+  linuxIt('uses the same Flatpak host dispatch for the version fallback', async () => {
+    const { directory, executable } = createExecutable('flatpak-spawn');
+    const executor = new VersionExecutor(args => args.at(-1) === '--version'
+      ? { exitCode: 2, stdout: '', stderr: 'invalid --version' }
+      : { exitCode: 0, stdout: 'aap-demo 2.0.0rc4', stderr: '' });
+    await expect(detectCliVersion(
+      executor, 'aap-demo', directory, { FLATPAK_ID: 'io.podman_desktop.PodmanDesktop' },
+    )).resolves.toBe('2.0.0rc4');
+    expect(executor.calls.map(call => call.command)).toEqual([executable, executable]);
+    expect(executor.calls[1].args).toEqual([
+      `--env=PATH=${directory}`, '--host', '/bin/sh', '-c', 'exec "$@"',
+      'aap-demo-host-command', 'aap-demo', 'version',
+    ]);
   });
 });
