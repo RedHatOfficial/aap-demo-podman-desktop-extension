@@ -77,7 +77,9 @@ function selectSubscription(response: unknown): RedHatSubscription | undefined {
 function normalizeControllerUrl(url: string): URL {
   const trimmed = url.trim();
   if (!trimmed) throw new Error('AAP route is missing.');
-  return new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
+  const normalized = new URL(trimmed.endsWith('/') ? trimmed : `${trimmed}/`);
+  if (normalized.protocol !== 'https:') throw new Error('AAP route must use HTTPS.');
+  return normalized;
 }
 
 const TLS_ERROR_PATTERN = /self[- ]signed certificate|unable to verify (?:the first )?certificate|certificate chain|unable to get (?:local )?issuer certificate|CERT_|SSL certificate problem|TLS verification failed/i;
@@ -269,7 +271,6 @@ export function createCurlControllerRequester(
         '-sS',
         '--connect-timeout', '10',
         '--max-time', method === 'POST' ? '120' : '30',
-        ...(platform === 'win32' ? ['--ssl-no-revoke'] : []),
         ...(caPath ? ['--cacert', caPath] : []),
         '-w', `${STATUS_MARKER}%{http_code}`,
         '-K', '-',

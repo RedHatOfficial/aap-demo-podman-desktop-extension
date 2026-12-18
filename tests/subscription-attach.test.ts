@@ -305,6 +305,20 @@ describe('createCurlControllerRequester', () => {
     expect(call.args.slice(-2)).toEqual(['-K', '-']);
   });
 
+  it('rejects non-HTTPS controller routes before sending credentials', async () => {
+    const executor = makeExecutor(() => okOutput('{}'));
+    const request = createCurlControllerRequester(executor, '/usr/bin', env, vi.fn());
+    await expect(request({ ...withCa, url: 'http://aap.example.test' }, 'GET', '/api/x/'))
+      .rejects.toThrow('HTTPS');
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it('keeps certificate revocation checks enabled on Windows', async () => {
+    const executor = makeExecutor(() => okOutput('{}'));
+    await createCurlControllerRequester(executor, '/usr/bin', env, vi.fn(), 'win32')(withCa, 'GET', '/api/x/');
+    expect(executor.calls[0].args).not.toContain('--ssl-no-revoke');
+  });
+
   it('writes a 0600 CA bundle while curl runs', async () => {
     let mode = 0;
     let contents = '';

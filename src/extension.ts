@@ -48,7 +48,7 @@ import {
   refreshWindowsPythonCliPath,
   resolveWindowsPipxAapDemoPython,
 } from './python-cli-installer';
-import { pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
+import { pipxActionArgs, pipxActionCommand, type PythonCliToolState } from './python-cli-setup';
 import { launchTrustCaInTerminal } from './trust-ca-terminal';
 import { checkPrerequisites, pullSecretCandidates, type PrerequisiteStatus } from './prerequisites';
 import { isValidPullSecret } from './pull-secret';
@@ -1008,7 +1008,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       throw new Error('Cannot run pipx on the host because flatpak-spawn is unavailable.');
     }
     const argsPrefix = forwardHostEnvironment(host.argsPrefix, options.env ?? {}, ['PATH']);
-    return runner.run(host.command, [...argsPrefix, action, 'aap-demo'], options);
+    return runner.run(host.command, [...argsPrefix, ...pipxActionArgs(action)], options);
   };
 
   const runCliMaintenance = async (mode: 'install' | 'update'): Promise<void> => {

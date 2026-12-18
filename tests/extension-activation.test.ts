@@ -31,7 +31,7 @@ const temporaryRoots: string[] = [];
 const originalSubscriptionCredentialsFile = process.env.REDHAT_SUBSCRIPTION_CREDENTIALS_FILE;
 const pythonPipxUpgradeArgs = [
   '-3.13', '-m', 'pipx', 'upgrade', '--index-url', 'https://pypi.org/simple',
-  '--pip-args', '--only-binary=:all:', 'aap-demo',
+  '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4',
 ].join(' ');
 
 const missingSubscriptionDeployOutput = [
@@ -114,7 +114,7 @@ describe('extension activation', () => {
         ? run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase() === 'py'
           && args?.join(' ') === pythonPipxUpgradeArgs)
         : run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase() === 'pipx'
-          && args?.[0] === 'upgrade' && args?.[1] === 'aap-demo');
+          && args?.[0] === 'upgrade' && args?.includes('aap-demo==2.0.0rc4'));
       expect(packageUpgrade).toBe(true);
       expect(run.mock.calls.some(([command, args]) => path.parse(command).name.toLowerCase().startsWith('aap-demo')
         && args?.[0] === 'update')).toBe(false);
@@ -222,12 +222,14 @@ describe('extension activation', () => {
       const install = run.mock.calls.find(([, args]) => args?.includes('install'));
       expect(install).toEqual([bridge, [
         expect.stringContaining('--env=PATH=' + root), '--host', '/bin/sh', '-c', 'exec "$@"',
-        'aap-demo-host-command', 'pipx', 'install', 'aap-demo',
+        'aap-demo-host-command', 'pipx', 'install', '--index-url', 'https://pypi.org/simple',
+        '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4',
       ], expect.anything()]);
       const upgrade = run.mock.calls.find(([, args]) => args?.includes('upgrade'));
       expect(upgrade).toEqual([bridge, [
         expect.stringContaining('--env=PATH=' + root), '--host', '/bin/sh', '-c', 'exec "$@"',
-        'aap-demo-host-command', 'pipx', 'upgrade', 'aap-demo',
+        'aap-demo-host-command', 'pipx', 'upgrade', '--index-url', 'https://pypi.org/simple',
+        '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4',
       ], expect.anything()]);
     } finally {
       for (const subscription of subscriptions) subscription.dispose?.();
@@ -258,7 +260,10 @@ describe('extension activation', () => {
 
       if (process.platform !== 'win32') {
         expect(run.mock.calls.map(([command, args]) => [path.parse(command).name, args]))
-          .toContainEqual(['pipx', ['install', 'aap-demo']]);
+          .toContainEqual(['pipx', [
+            'install', '--index-url', 'https://pypi.org/simple',
+            '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4',
+          ]]);
       }
       expect(run).not.toHaveBeenCalledWith(executable, ['update'], expect.anything());
       expect(mockPodmanDesktopState.warningMessages).toContain(
@@ -311,8 +316,8 @@ describe('extension activation', () => {
       const spec = terminal.mock.calls[0][0];
       const script = Buffer.from(spec.args[spec.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
       expect(script).toContain('winget install --id Python.Python.3.13 --exact --source winget --interactive');
-      expect(script).toContain('py -3.13 -m pip install --user --index-url https://pypi.org/simple --only-binary=:all: pipx');
-      expect(script).toContain('py -3.13 -m pipx install --index-url https://pypi.org/simple --pip-args --only-binary=:all: aap-demo');
+      expect(script).toContain('py -3.13 -m pip install --user --index-url https://pypi.org/simple --only-binary=:all: pipx==1.21.3');
+      expect(script).toContain('py -3.13 -m pipx install --index-url https://pypi.org/simple --pip-args --only-binary=:all: aap-demo==2.0.0rc4');
       expect(script).not.toMatch(/pymanager|pipx\.exe|--silent/i);
       await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'python-cli-install-failed', stage: 'python313' }),
