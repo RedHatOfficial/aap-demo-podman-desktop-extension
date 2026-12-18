@@ -184,7 +184,9 @@ export function parseStatusOutput(output: string): AapDemoStatus {
         status.credentials.push({
           namespace: credential[1].trim(),
           username: credential[2].trim(),
-          password: credential[3].trim(),
+          password: credential[3].trim() === '(hidden; set AAP_MONITORING_SHOW_PASSWORD=1 to show)'
+            ? ''
+            : credential[3].trim(),
         });
       }
       continue;

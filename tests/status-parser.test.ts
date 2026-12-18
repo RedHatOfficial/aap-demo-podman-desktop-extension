@@ -223,3 +223,19 @@ Addons:
     });
   });
 });
+
+it('keeps hidden Grafana logins without treating the CLI hint as a password', () => {
+  const status = parseStatusOutput([
+    'Credentials:',
+    '------------',
+    '  aap-monitoring: admin / (hidden; set AAP_MONITORING_SHOW_PASSWORD=1 to show)',
+    '                  https://grafana.example.test',
+    '  aap-operator: admin / ordinary',
+  ].join('\n'));
+  expect(status.credentials).toEqual([
+    { namespace: 'aap-monitoring', username: 'admin', password: '' },
+    { namespace: 'aap-operator', username: 'admin', password: 'ordinary' },
+  ]);
+  const shown = parseStatusOutput('Credentials:\naap-monitoring: admin / opted-in');
+  expect(shown.credentials[0].password).toBe('opted-in');
+});

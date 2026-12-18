@@ -495,8 +495,11 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       };
     }
     const controllerUrl = status.routes[0];
-    const controllerCredentials = status.credentials.find(credential => credential.username === 'admin')
-      ?? status.credentials[0];
+    const usable = status.credentials.filter(credential =>
+      credential.namespace !== 'aap-monitoring' && credential.password,
+    );
+    const controllerCredentials = usable.find(credential => credential.username === 'admin')
+      ?? usable[0];
     if (!controllerUrl || !controllerCredentials) {
       throw new Error('AAP route or admin credentials were not found in aap-demo status output.');
     }

@@ -518,6 +518,12 @@ function renderCredentialRow(credential: AapDemoStatus['credentials'][number]): 
   row.className = 'list-row';
   const label = document.createElement('span');
   label.textContent = `${credential.namespace} / ${credential.username}`;
+  if (!credential.password) {
+    const hidden = document.createElement('span');
+    hidden.textContent = 'Password hidden';
+    row.append(label, hidden);
+    return row;
+  }
   const password = document.createElement('input');
   password.type = 'password';
   password.value = credential.password;
