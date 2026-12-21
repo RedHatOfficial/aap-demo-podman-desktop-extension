@@ -211,7 +211,7 @@ describe('extension activation', () => {
       if (args.includes('runpip') && !packageInstalled) {
         return { exitCode: 1, stdout: '', stderr: 'No pipx environment named aap-demo' };
       }
-      if (args.includes('install') && args.includes('aap-demo')) packageInstalled = true;
+      if (args.includes('install') && args.some(arg => arg.startsWith('aap-demo'))) packageInstalled = true;
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const subscriptions: Array<{ dispose?: () => void }> = [];
