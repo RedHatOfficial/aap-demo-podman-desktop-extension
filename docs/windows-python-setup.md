@@ -46,7 +46,7 @@ Close PowerShell and open a fresh session so it picks up the PATH change. Then
 install and check the CLI:
 
 ```powershell
-pipx install --index-url https://pypi.org/simple --pip-args '--only-binary=:all:' aap-demo==2.0.0rc4
+pipx install --index-url https://pypi.org/simple --pip-args '--only-binary=:all:' aap-demo==2.0.0rc5
 aap-demo version
 ```
 

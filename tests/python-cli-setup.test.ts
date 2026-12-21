@@ -19,7 +19,7 @@ describe('nextWindowsPythonCliStep', () => {
         { command: 'py', args: ['-3.13', '--version'] },
         { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', '--index-url', 'https://pypi.org/simple', '--only-binary=:all:', 'pipx==1.21.3'] },
         { command: 'py', args: ['-3.13', '-m', 'pipx', 'ensurepath'] },
-        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4'] },
+        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc5'] },
       ],
     });
   });
@@ -35,7 +35,7 @@ describe('nextWindowsPythonCliStep', () => {
       commands: [
         { command: 'py', args: ['-3.13', '-m', 'pip', 'install', '--user', '--index-url', 'https://pypi.org/simple', '--only-binary=:all:', 'pipx==1.21.3'] },
         { command: 'py', args: ['-3.13', '-m', 'pipx', 'ensurepath'] },
-        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc4'] },
+        { command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--index-url', 'https://pypi.org/simple', '--pip-args', '--only-binary=:all:', 'aap-demo==2.0.0rc5'] },
       ],
     });
   });
