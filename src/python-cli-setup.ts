@@ -22,7 +22,7 @@ const aapDemoPackage = 'aap-demo==2.0.0rc5';
 
 export function pipxActionArgs(action: 'install' | 'reinstall' | 'upgrade'): string[] {
   if (action === 'reinstall') return [action, 'aap-demo'];
-  return [action, ...pypiIndexArgs, '--pip-args', wheelOnlyPipArgs.join(' '), aapDemoPackage];
+  return [action, ...pypiIndexArgs, `--pip-args=${wheelOnlyPipArgs.join(' ')}`, aapDemoPackage];
 }
 
 /** Run pipx through Python so Windows never invokes its generated exe shim. */

@@ -53,7 +53,7 @@ describe('PythonCliInstaller', () => {
       'py -3.13 --version',
       'py -3.13 -m pip install --user --index-url https://pypi.org/simple --only-binary=:all: pipx==1.21.3',
       'py -3.13 -m pipx ensurepath',
-      'py -3.13 -m pipx install --index-url https://pypi.org/simple --pip-args --only-binary=:all: aap-demo==2.0.0rc5',
+      'py -3.13 -m pipx install --index-url https://pypi.org/simple --pip-args=--only-binary=:all: aap-demo==2.0.0rc5',
     ];
     let previousIndex = -1;
     for (const command of commands) {
