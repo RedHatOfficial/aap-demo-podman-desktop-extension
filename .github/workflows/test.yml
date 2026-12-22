@@ -8,8 +8,14 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  platform:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Use the Intel pool while hosted macOS arm64 jobs expire in the queue.
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -26,3 +32,14 @@ jobs:
         run: npm run typecheck
       - name: Build
         run: npm run build
+
+  # The main branch requires a single check named "test".
+  test:
+    needs: platform
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all platform jobs to pass
+        env:
+          PLATFORM_RESULT: ${{ needs.platform.result }}
+        run: test "$PLATFORM_RESULT" = success

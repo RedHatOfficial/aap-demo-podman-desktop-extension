@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { checkPrerequisites } from '../src/prerequisites';
@@ -49,7 +49,6 @@ describe('checkPrerequisites', () => {
       )).toEqual({
         crc: { available: true, path: executable },
         cli: { available: true, path: executable },
-        installScript: { available: false },
         cpus: { value: 8, valid: true, minimum: 8 },
         pullSecret: { configured: true, exists: true, path: executable },
         memory: { value: 24576, valid: true, minimum: 16384 },
@@ -97,30 +96,23 @@ describe('checkPrerequisites', () => {
     });
   });
 
-  it('reports the Windows PowerShell installer when the checkout is available', () => {
+  it('reports a missing CLI without requiring an installer checkout', () => {
     withTemporaryExecutable((executable, directory) => {
-      const parent = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-prereq-checkout-'));
-      const checkout = path.join(parent, 'aap-demo');
-      const installer = path.join(checkout, 'powershell', 'install.ps1');
-      mkdirSync(path.dirname(installer), { recursive: true });
-      writeFileSync(path.join(checkout, 'install.sh'), '#!/bin/sh\n');
-      writeFileSync(path.join(checkout, 'aap-demo.sh'), '#!/bin/sh\n');
-      writeFileSync(installer, 'Write-Host install\n');
+      const status = checkPrerequisites({
+        cliPath: path.join(directory, 'missing-aap-demo.exe'),
+        crcPath: executable,
+        installLocation: path.join(directory, 'no-checkout'),
+        pullSecretPath: executable,
+      }, directory, 'win32');
 
-      try {
-        expect(checkPrerequisites(
-          {
-            cliPath: executable,
-            crcPath: executable,
-            installLocation: checkout,
-            pullSecretPath: executable,
-          },
-          directory,
-          'win32',
-        ).installScript).toEqual({ available: true, path: installer });
-      } finally {
-        rmSync(parent, { recursive: true, force: true });
-      }
+      expect(status).toEqual({
+        cli: { available: false },
+        crc: { available: true, path: executable },
+        cpus: { value: 8, valid: true, minimum: 8 },
+        pullSecret: { configured: true, exists: true, path: executable },
+        memory: { value: 24576, valid: true, minimum: 16384 },
+        ready: false,
+      });
     });
   });
 
@@ -140,7 +132,6 @@ describe('checkPrerequisites', () => {
     ).toEqual({
       crc: { available: false },
       cli: { available: false },
-      installScript: { available: false },
       cpus: { value: 2, valid: false, minimum: 8 },
       pullSecret: { configured: true, exists: false, path: '/tmp/missing-pull-secret' },
       memory: { value: 8192, valid: false, minimum: 16384 },

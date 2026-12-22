@@ -17,6 +17,11 @@ credential can be written inside the sandbox where the host-side CLI cannot
 read it. Passing `OPENAI_API_KEY` as a Flatpak environment argument would also
 expose the secret in process arguments and diagnostics.
 
+The extension also collects Red Hat account credentials for subscription
+attachment and can read a subscription manifest ZIP. Account credentials are
+sensitive; a manifest path is not. Manifest bytes must survive the Flatpak host
+bridge without UTF-8 decoding.
+
 ## Decision
 
 On non-Windows Flatpak installations, normal `aap-demo` actions and the Git,
@@ -25,9 +30,9 @@ available. The configured augmented `PATH` is forwarded through that bridge,
 including for the CRC cache locations that may contain `oc`.
 
 The host bridge forwards the non-secret CLI settings needed by the workflow,
-including quiet mode, UTF-8 settings, CRC resources, pull-secret location, AO
-provider settings, and the Galaxy token path. `OPENAI_API_KEY` is excluded from
-all process and environment arguments. For AO add-on actions, the extension
+including UTF-8 settings, CRC resources, pull-secret location, AO provider
+settings, and the Galaxy token path. `OPENAI_API_KEY` is excluded from all
+process and environment arguments. For AO add-on actions, the extension
 starts a host-side `/bin/sh` wrapper, sends the key through standard input, and
 lets the wrapper export it only for the host-side `aap-demo` child. Existing
 saved keys are reused, so the dashboard does not prompt again unnecessarily.
@@ -38,13 +43,25 @@ before atomically renaming it into place. If `flatpak-spawn` is unavailable,
 host-file checks report unavailable and writes fail explicitly; they never
 silently operate on a sandbox path.
 
+Red Hat subscription usernames and passwords use Podman Desktop's
+`ExtensionContext.secrets` storage and are not saved in ordinary extension
+settings. On activation, the extension migrates credentials from the legacy
+default file into secret storage and removes that file only after a successful
+migration. A configured `REDHAT_SUBSCRIPTION_CREDENTIALS_FILE` remains in place.
+If secret storage is unavailable, the extension falls back to the existing
+protected host-file flow and warns the user. Subscription manifest settings
+store only the file path; Flatpak reads the ZIP on the host and returns it as
+base64 so the bytes remain intact.
+
 ## Consequences
 
 Flatpak users need `flatpak-spawn` available for host CLI and credential
 operations. A missing bridge is visible as an actionable failure instead of a
 partial setup that appears successful. Host commands retain access to the same
 augmented tool path as non-Flatpak commands, and API keys are not exposed in
-the bridge command line.
+the bridge command line. Red Hat login credentials are kept in extension secret
+storage where available, while manifest contents are read through the host
+bridge only when the user attaches a subscription.
 
 The implementation uses a small shell wrapper for the secret handoff and
 requires `/bin/sh` on the host. The non-Flatpak path continues to use local

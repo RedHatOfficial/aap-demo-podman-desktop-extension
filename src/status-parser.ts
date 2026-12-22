@@ -7,13 +7,23 @@ export interface AapDemoStatus {
   toolVersion?: string;
   built?: string;
   infra?: string;
+  microshiftVersion?: string;
+  aapVersion?: string;
+  aapOperatorVersion?: string;
   cluster: {
     state: ClusterState;
     name?: string;
   };
   kubeconfig?: string;
+  ingressCaFile?: string;
   ingressCaTrust?: IngressCaTrustState;
+  subscription?: {
+    licensed: boolean;
+    name?: string;
+  };
   routes: string[];
+  /** true/false from the "AAP Deployments" section; undefined when it cannot be determined. */
+  aapDeployed?: boolean;
   credentials: Array<{
     namespace: string;
     username: string;
@@ -24,6 +34,43 @@ export interface AapDemoStatus {
     state: 'enabled' | 'disabled' | 'unknown';
     url?: string;
   }>;
+}
+
+export function parseAddonNamesOutput(output: string): string[] | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(value)) return undefined;
+
+  const names = value.filter((name): name is string => (
+    typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(name)
+  ));
+  return [...new Set(names)];
+}
+
+export function parseAvailableAddonsOutput(output: string): string[] {
+  return parseAddonNamesOutput(output) ?? [];
+}
+
+export function mergeAvailableAddons(
+  availableNames: string[],
+  reportedAddons: AapDemoStatus['addons'],
+): AapDemoStatus['addons'] {
+  const reportedByName = new Map(reportedAddons.map(addon => [addon.name, addon]));
+  const seen = new Set<string>();
+  return availableNames.flatMap(name => {
+    if (seen.has(name)) return [];
+    seen.add(name);
+    const reported = reportedByName.get(name);
+    return [{
+      name,
+      state: reported?.state ?? 'disabled',
+      ...(reported?.url ? { url: reported.url } : {}),
+    }];
+  });
 }
 
 function parseCluster(value: string): AapDemoStatus['cluster'] {
@@ -54,6 +101,8 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     addons: [],
   };
   let section: 'routes' | 'credentials' | 'addons' | 'tls' | undefined;
+  let sawDeployments = false;
+  let sawDeploymentUrl = false;
   let systemTrust: IngressCaTrustState | undefined;
   let browserTrust: IngressCaTrustState | undefined;
 
@@ -64,6 +113,7 @@ export function parseStatusOutput(output: string): AapDemoStatus {
 
     if (trimmed === 'AAP Deployments:') {
       section = 'routes';
+      sawDeployments = true;
       continue;
     }
     if (trimmed === 'Credentials:') {
@@ -83,6 +133,14 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     }
 
     if (section === 'tls') {
+      const ingressCaFile = trimmed.match(/^Ingress CA file:\s*(.+)$/i);
+      if (ingressCaFile) {
+        const value = ingressCaFile[1].trim();
+        if (!/^(?:not (?:configured|available|found|saved)|none|n\/a)$/i.test(value)) {
+          status.ingressCaFile = value;
+        }
+        continue;
+      }
       const trust = trimmed.match(/^(System|Browser) trust:\s*(.+)$/i);
       if (trust) {
         const value = trust[2].trim().toLowerCase();
@@ -93,8 +151,8 @@ export function parseStatusOutput(output: string): AapDemoStatus {
             : 'unknown';
         if (trust[1].toLowerCase() === 'browser') browserTrust = state;
         else systemTrust = state;
+        continue;
       }
-      continue;
     }
 
     const tool = trimmed.match(/^Tool:\s*(.+)$/);
@@ -103,11 +161,18 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     if (built) status.built = built[1];
     const infra = trimmed.match(/^Infra:\s*(.+)$/);
     if (infra) status.infra = infra[1];
+    const microshift = trimmed.match(/^MicroShift:\s*(.+)$/);
+    if (microshift) status.microshiftVersion = microshift[1];
+    const aap = trimmed.match(/^AAP:\s*(.+)$/);
+    if (aap) status.aapVersion = aap[1];
+    const csv = trimmed.match(/^CSV:\s*(.+)$/);
+    if (csv) status.aapOperatorVersion = csv[1];
     const cluster = trimmed.match(/^Cluster:\s*(.+)$/);
     if (cluster) status.cluster = parseCluster(cluster[1]);
     const kubeconfig = trimmed.match(/^Kubeconfig:\s*(.+)$/);
     if (kubeconfig) status.kubeconfig = kubeconfig[1];
 
+    if (section === 'routes' && /^https?:\/\//.test(trimmed)) sawDeploymentUrl = true;
     if (section === 'routes' && /^https?:\/\//.test(trimmed) && !isMcpRoute(trimmed)) {
       status.routes.push(trimmed);
       continue;
@@ -119,7 +184,9 @@ export function parseStatusOutput(output: string): AapDemoStatus {
         status.credentials.push({
           namespace: credential[1].trim(),
           username: credential[2].trim(),
-          password: credential[3].trim(),
+          password: credential[3].trim() === '(hidden; set AAP_MONITORING_SHOW_PASSWORD=1 to show)'
+            ? ''
+            : credential[3].trim(),
         });
       }
       continue;
@@ -139,6 +206,7 @@ export function parseStatusOutput(output: string): AapDemoStatus {
     }
   }
 
+  if (sawDeployments) status.aapDeployed = sawDeploymentUrl;
   const ingressCaTrust = combineTrustStates([systemTrust, browserTrust]);
   if (ingressCaTrust) status.ingressCaTrust = ingressCaTrust;
   return status;

@@ -1,7 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getAddonTogglePresentation, renderableAddons, sortAddons } from '../src/webview/addon-ui';
+import { AddonRunGuard } from '../src/addon-run-guard';
+import { findKeycloakConsoleUrl } from '../src/dashboard-protocol';
+import {
+  getAddonTogglePresentation,
+  getAddonsToDeploy,
+  getPendingAddonPresentation,
+  isAddonPending,
+  isValidAddonName,
+  renderableAddons,
+  sortAddons,
+} from '../src/webview/addon-ui';
 
 const dashboardHtml = readFileSync(resolve(__dirname, '../src/webview/index.html'), 'utf8');
 const dashboardSource = readFileSync(resolve(__dirname, '../src/webview/dashboard.ts'), 'utf8');
@@ -9,6 +19,29 @@ const extensionSource = readFileSync(resolve(__dirname, '../src/extension.ts'), 
 const packageJson = readFileSync(resolve(__dirname, '../package.json'), 'utf8');
 const containerfile = readFileSync(resolve(__dirname, '../Containerfile'), 'utf8');
 const readme = readFileSync(resolve(__dirname, '../README.md'), 'utf8');
+
+describe('findKeycloakConsoleUrl', () => {
+  it('selects a safe route whose hostname identifies Keycloak', () => {
+    expect(findKeycloakConsoleUrl([
+      'https://controller-aap-lab.apps-crc.testing',
+      'https://keycloak-aap-lab.apps-crc.testing',
+    ])).toBe('https://keycloak-aap-lab.apps-crc.testing/');
+  });
+
+  it('does not mistake a Keycloak path or unrelated hostname for the console', () => {
+    expect(findKeycloakConsoleUrl([
+      'https://aap-lab.apps-crc.testing/keycloak',
+      'https://notkeycloak-aap-lab.apps-crc.testing',
+    ])).toBeUndefined();
+  });
+
+  it('ignores unsafe URLs', () => {
+    expect(findKeycloakConsoleUrl([
+      'javascript:alert(1)',
+      'file:///keycloak',
+    ])).toBeUndefined();
+  });
+});
 
 describe('getAddonTogglePresentation', () => {
   it('uses a green enabled toggle that disables the add-on when clicked', () => {
@@ -58,7 +91,17 @@ describe('getAddonTogglePresentation', () => {
     expect(addons.map(addon => addon.name)).toEqual(['portal', 'ao', 'fleet']);
   });
 
-  it('does not render add-ons hidden from the Podman Desktop dashboard', () => {
+  it('selects only visible disabled add-ons for batch deployment', () => {
+    expect(getAddonsToDeploy([
+      { name: 'portal', state: 'enabled' },
+      { name: 'ao', state: 'disabled' },
+      { name: 'fleet', state: 'disabled' },
+      { name: 'local-cache', state: 'disabled' },
+      { name: 'mystery', state: 'unknown' },
+    ])).toEqual(['ao', 'fleet']);
+  });
+
+  it('hides internal add-ons but keeps Fleet available in the dashboard', () => {
     const addons = [
       { name: 'portal' },
       { name: 'product-demo-satellite' },
@@ -67,7 +110,7 @@ describe('getAddonTogglePresentation', () => {
       { name: 'mcp-server' },
     ];
 
-    expect(renderableAddons(addons).map(addon => addon.name)).toEqual(['mcp-server', 'portal']);
+    expect(renderableAddons(addons).map(addon => addon.name)).toEqual(['fleet', 'mcp-server', 'portal']);
     expect(addons.map(addon => addon.name)).toEqual([
       'portal',
       'product-demo-satellite',
@@ -85,6 +128,15 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardHtml).not.toContain('MCP server');
     expect(dashboardHtml).not.toContain('portal operator (amd64 only)</strong>');
     expect(dashboardHtml).not.toContain('Add-on actions');
+  });
+
+  it('provides a platform-gated Deploy all control and AO provider choice', () => {
+    expect(dashboardHtml).toContain('id="addon-bulk-actions" hidden');
+    expect(dashboardHtml).toContain('id="deploy-all-addons"');
+    expect(dashboardHtml).toContain('id="addon-bulk-ao-provider"');
+    expect(dashboardSource).toContain('supportsDeployAllAddons');
+    expect(extensionSource).toContain("supportsDeployAllAddons: process.platform !== 'win32'");
+    expect(extensionSource).toContain("if (process.platform === 'win32')");
   });
 
   it('keeps prerequisites inside the Status card', () => {
@@ -112,13 +164,14 @@ describe('getAddonTogglePresentation', () => {
     expect(stopPosition).toBeGreaterThan(startPosition);
   });
 
-  it('offers the install script when the aap-demo CLI is unavailable', () => {
+  it('includes the CLI setup controls in the dashboard', () => {
     expect(dashboardHtml).toContain('id="install-cli"');
     expect(dashboardHtml).toContain('Install aap-demo');
+    expect(dashboardHtml).toContain('id="check-python-cli"');
     expect(dashboardHtml).toContain('id="update-cli"');
     expect(dashboardHtml).toContain('Update aap-demo');
-    expect(dashboardHtml).toContain('id="update-extension"');
-    expect(dashboardHtml).toContain('Update extension');
+    expect(dashboardHtml).not.toContain('id="update-extension"');
+    expect(dashboardHtml).not.toContain('Update extension');
   });
 
   it('offers pull-secret setup beside extension updates when the secret is missing', () => {
@@ -148,13 +201,8 @@ describe('getAddonTogglePresentation', () => {
 
   it('shows CLI recovery guidance directly in the prerequisite list', () => {
     expect(dashboardSource).toContain(
-      "Click Install aap-demo below to clone or reuse the aap-demo source and run its installer.",
+      'Select Install aap-demo to set up the Python CLI with pipx.',
     );
-  });
-
-  it('restores the CLI install button when installation fails', () => {
-    expect(dashboardSource).toContain("message.action === 'install-cli' && installCli");
-    expect(dashboardSource).toContain('installCli.disabled = false');
   });
 
   it('keeps detailed command errors out of the one-line status summary', () => {
@@ -164,12 +212,6 @@ describe('getAddonTogglePresentation', () => {
   it('cleans terminal control sequences before streaming command output', () => {
     expect(extensionSource).toContain("import { cleanTerminalOutput } from './terminal-output'");
     expect(extensionSource).toContain('cleanTerminalOutput(chunk)');
-  });
-
-  it('keeps Install aap-demo visible when the source is missing', () => {
-    expect(dashboardSource).toContain(
-      'installCli.hidden = prerequisites.cli.available && prerequisites.installScript.available',
-    );
   });
 
   it('offers local extension setup and runtime recovery actions', () => {
@@ -202,18 +244,11 @@ describe('getAddonTogglePresentation', () => {
 
   it('documents Git as a prerequisite for local setup', () => {
     expect(readme).toContain('winget install --id Git.Git -e');
-    expect(extensionSource).toContain("verifyTool('git')");
-  });
-
-  it('does not prompt for an AO key that host-side aap-demo can read from Flatpak', () => {
-    expect(extensionSource).toContain('hasHostOpenAiKey');
-    expect(extensionSource).toContain('!openAiApiKey && !hostHasOpenAiKey');
-    expect(extensionSource).toContain('AO_LLM_API_KEY_FILE');
   });
 
   it('tells users to restart the source action if the extension host restarted', () => {
-    expect(dashboardSource).toContain('start the setup or update action again');
-    expect(dashboardSource).toContain("message.action === 'setup-extension' || message.action === 'update-extension'");
+    expect(dashboardSource).toContain('start setup again');
+    expect(dashboardSource).not.toContain('update-extension');
   });
 
   it('explains how to install OpenShift Local from the Podman Desktop catalog', () => {
@@ -241,11 +276,12 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardSource).toContain("prerequisites.crc.path ?? 'Managed by Podman Desktop'");
   });
 
-  it('handles update requests through the extension host', () => {
+  it('handles CLI updates through the extension host and removes the extension updater', () => {
     expect(extensionSource).toContain("message.type === 'update-cli'");
     expect(extensionSource).toContain("registerCommand('aap-demo.updateCli'");
-    expect(extensionSource).toContain("message.type === 'update-extension'");
-    expect(extensionSource).toContain("registerCommand('aap-demo.updateExtension'");
+    expect(extensionSource).not.toContain("message.type === 'update-extension'");
+    expect(extensionSource).not.toContain("registerCommand('aap-demo.updateExtension'");
+    expect(packageJson).not.toContain('aap-demo.updateExtension');
   });
 
   it('renders prerequisites before checking CLI status', () => {
@@ -365,19 +401,21 @@ describe('getAddonTogglePresentation', () => {
     expect(readme).toContain('portal operator (amd64 only)');
   });
 
-  it('documents the OCI-to-local extension setup and update workflow', () => {
+  it('documents OCI-to-local setup and manual local extension builds', () => {
     expect(readme).toContain('### Set up a local extension checkout from the OCI extension');
     expect(readme).toContain('Set up local extension updates');
     expect(readme).toContain('aap-demo.extensionInstallLocation');
     expect(readme).toContain('Extensions → Local Extensions');
-    expect(readme).toContain('Update extension');
+    expect(readme).toContain('npm run dev:local');
+    expect(readme).toContain('npm run dev:watch');
   });
 
-  it('declares the configurable aap-demo repository install location', () => {
+  it('keeps the legacy CLI install location as a deprecated setting', () => {
     const manifest = JSON.parse(packageJson);
     const installLocation = manifest.contributes.configuration.properties['aap-demo.installLocation'];
     expect(installLocation.default).toBe('~/.aap-demo/aap-demo');
-    expect(installLocation.description).toContain('CLI data under ~/.aap-demo');
+    expect(installLocation.description).toMatch(/deprecated/i);
+    expect(installLocation.description).toContain('pipx');
   });
 
   it('sets the OpenShift Local CPU minimum to eight in Podman Desktop settings', () => {
@@ -405,6 +443,23 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardHtml).toContain('padding-right: 8px');
   });
 
+  it('groups Keycloak logins under a collapsed disclosure', () => {
+    expect(dashboardSource).toContain("status.credentials.filter(credential => credential.namespace === 'Keycloak (aap-lab)')");
+    expect(dashboardSource).toContain("document.createElement('details')");
+    expect(dashboardSource).toContain("credentials?.querySelector<HTMLDetailsElement>('.credential-group')?.open ?? false");
+    expect(dashboardSource).toContain('keycloakGroup.open = keycloakGroupWasOpen');
+    expect(dashboardSource).toContain('Keycloak (aap-lab) — ${keycloakCredentials.length} logins');
+    expect(dashboardSource).toContain('keycloakGroup.append(summary, keycloakRows)');
+    expect(dashboardHtml).toContain('.credential-group summary { cursor: pointer;');
+  });
+
+  it('shows a Keycloak console link beside the collapsed login group', () => {
+    expect(dashboardSource).toContain('findKeycloakConsoleUrl(status.routes)');
+    expect(dashboardSource).toContain("keycloakLink.textContent = 'Open Keycloak'");
+    expect(dashboardSource).toContain('addExternalLink(keycloakLink, keycloakUrl)');
+    expect(dashboardHtml).toContain('.credential-group-layout {');
+  });
+
   it('copies credentials with a browser clipboard fallback', () => {
     expect(dashboardSource).toContain("import { copyText } from './clipboard'");
     expect(dashboardSource).toContain('let copied = await copyText(value)');
@@ -413,9 +468,9 @@ describe('getAddonTogglePresentation', () => {
   });
 
   it('reuses the saved OpenAI key through the CLI environment', () => {
-    expect(extensionSource).toContain("readFileSync(aoLlmApiKeyFile, 'utf8')");
-    expect(extensionSource).toContain('process.env.OPENAI_API_KEY?.trim() || readSavedAoOpenAiKey()');
-    expect(extensionSource).toContain('addonEnvironment.OPENAI_API_KEY = openAiApiKey');
+    expect(extensionSource).toContain('readAoOpenAiKey(runner, aoLlmApiKeyFile, settings.pathValue, process.env)');
+    expect(extensionSource).toContain('saveHostFile(runner, aoLlmApiKeyFile, settings.pathValue, process.env, openAiApiKey)');
+    expect(extensionSource).toContain('addonEnvironment.AO_LLM_API_KEY = openAiApiKey');
   });
 
   it('prompts for and saves the PAH offline token before enabling setup-pah', () => {
@@ -453,18 +508,63 @@ describe('getAddonTogglePresentation', () => {
     expect(dashboardSource).toContain('pullSecretInput');
   });
 
-  it('prompts for missing subscription credentials before Windows deploys', () => {
-    expect(extensionSource).toContain('ensureWindowsSubscriptionCredentials');
-    expect(extensionSource).toContain("process.platform !== 'win32'");
-    expect(extensionSource).toContain('await ensureWindowsSubscriptionCredentials()');
+  it('checks the current AAP license before asking for Red Hat credentials', () => {
+    expect(extensionSource).toContain('getControllerSubscriptionStatus(controller, requestJson)');
+    expect(extensionSource).toContain('if (currentSubscription.licensed)');
+    expect(extensionSource).toContain('runSubscriptionAttachFlow(');
+    expect(extensionSource).not.toContain('ensureWindowsSubscriptionCredentials');
   });
 
-  it('prompts to replace saved Red Hat credentials when subscription attachment fails', () => {
-    const attachFailureBlock = extensionSource.slice(
-      extensionSource.indexOf("Red Hat subscription attachment failed"),
-      extensionSource.indexOf("await extensionApi.window.showInformationMessage(completionMessage);"),
+  it('only attaches after a deploy when the CLI reported a missing subscription', () => {
+    expect(extensionSource).toMatch(
+      /action === 'deploy' && containsMissingSubscriptionWarning\(`\$\{result\.stdout\}\\n\$\{result\.stderr\}`\)/,
     );
+  });
+});
 
-    expect(attachFailureBlock).toContain('await offerSubscriptionCredentials({ replaceExisting: true })');
+describe('pending add-on state', () => {
+  it('marks add-ons pending when running individually or in an active batch', () => {
+    expect(isAddonPending('ao', new Set(['ao']), new Set())).toBe(true);
+    expect(isAddonPending('eda', new Set(['ao']), new Set())).toBe(false);
+    expect(isAddonPending('eda', new Set(), new Set(['eda', 'fleet']))).toBe(true);
+  });
+
+  it('presents a disabled-style amber pending label', () => {
+    const pending = getPendingAddonPresentation('portal');
+    expect(pending.className).toBe('addon-toggle pending');
+    expect(pending.label).toBe('\u23F3 portal (Helm)');
+    expect(pending.ariaLabel).toBe('portal (Helm) is busy');
+    expect(dashboardHtml).toContain('button.addon-toggle.pending');
+  });
+
+  it('never offers add-on names the host would reject in a batch', () => {
+    expect(isValidAddonName('mcp-server')).toBe(true);
+    expect(isValidAddonName('-bad')).toBe(false);
+    expect(isValidAddonName('bad name')).toBe(false);
+    expect(getAddonsToDeploy([
+      { name: 'fleet', state: 'disabled' },
+      { name: 'bad name', state: 'disabled' },
+    ])).toEqual(['fleet']);
+  });
+
+  it('host guard serializes add-on and batch runs', () => {
+    const guard = new AddonRunGuard();
+    expect(guard.tryStartAddon('ao')).toBe(true);
+    expect(guard.tryStartAddon('ao')).toBe(false);
+    expect(guard.tryStartAddon('eda')).toBe(true);
+    expect(guard.tryStartBatch()).toBe(false);
+    guard.finishAddon('ao');
+    guard.finishAddon('eda');
+    expect(guard.tryStartBatch()).toBe(true);
+    expect(guard.isBatchActive).toBe(true);
+    expect(guard.tryStartBatch()).toBe(false);
+    expect(guard.tryStartAddon('ao')).toBe(false);
+    guard.finishBatch();
+    expect(guard.tryStartAddon('ao')).toBe(true);
+  });
+
+  it('clears pending state from finally-posted host messages', () => {
+    expect(extensionSource).toMatch(/finally \{\s*addonRunGuard\.finishAddon[\s\S]*?type: 'addon-finished'/);
+    expect(extensionSource).toMatch(/finally \{\s*addonRunGuard\.finishBatch[\s\S]*?type: 'addon-batch-finished'/);
   });
 });
