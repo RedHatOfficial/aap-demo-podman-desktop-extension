@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  platform:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -30,3 +31,14 @@ jobs:
         run: npm run typecheck
       - name: Build
         run: npm run build
+
+  # The main branch requires a single check named "test".
+  test:
+    needs: platform
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all platform jobs to pass
+        env:
+          PLATFORM_RESULT: ${{ needs.platform.result }}
+        run: test "$PLATFORM_RESULT" = success
