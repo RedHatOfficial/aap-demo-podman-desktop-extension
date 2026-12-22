@@ -1437,9 +1437,26 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
       return;
     }
 
+    // AO links demo templates at install time. Reorder only a requested pair.
+    const order = [...addons];
+    const ao = order.indexOf('ao');
+    const demos = order.indexOf('product-demos');
+    if (ao >= 0 && demos > ao) {
+      order.splice(demos, 1);
+      order.splice(ao, 0, 'product-demos');
+    }
+
     const succeeded: string[] = [];
     const failed: string[] = [];
-    for (const addon of addons) {
+    for (const addon of order) {
+      if (addon === 'ao' && failed.includes('product-demos')) {
+        failed.push(addon);
+        await postDashboardMessage({
+          type: 'command-error', action: 'enable', addon,
+          message: 'Skipped AO because Product Demos failed. Retry Product Demos before enabling AO.',
+        });
+        continue;
+      }
       const enabled = await runAddon(
         'enable',
         addon,
