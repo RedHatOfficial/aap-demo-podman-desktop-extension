@@ -890,7 +890,6 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         } else {
           currentSubscriptionStatus = undefined;
         }
-        status.addons = filterAddonsForPlatform(status.addons, process.platform);
         if (currentCliVersion === 'unknown') {
           currentCliVersion = await detectCliVersion(
             runner,
@@ -906,6 +905,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
         } else {
           status.toolVersion = currentCliVersion;
         }
+        status.addons = filterAddonsForPlatform(status.addons, process.platform, currentCliVersion);
         statusBar.text = formatStatusBarText(status);
         statusBar.tooltip = `Open the AAP Demo dashboard (${status.cluster.state})`;
         await postDashboardMessage({
@@ -1303,7 +1303,7 @@ export async function activate(extensionContext: ExtensionContext): Promise<void
   ): Promise<boolean> => {
     const showNotifications = options.showNotifications !== false;
     const unsupportedMessage = action === 'enable'
-      ? getAddonUnsupportedMessage(addon, process.platform)
+      ? getAddonUnsupportedMessage(addon, process.platform, currentCliVersion)
       : undefined;
     if (unsupportedMessage) {
       await postDashboardMessage({ type: 'command-error', action, addon, message: unsupportedMessage });

@@ -145,7 +145,10 @@ then retry the install action.
 
 ## Updating
 
-Select **Update aap-demo** in the Status box to run `pipx upgrade aap-demo`.
+Select **Update aap-demo** in the Status box to install the extension’s tested
+CLI version, `2.0.0rc5`, through pipx. The same version is used for repairs.
+Windows supports native Product Demos starting with this version. EDA Playground
+still requires Bash in this release, and AMCE requires a Unix control node.
 The button is available when the default CLI is confirmed to belong to pipx;
 legacy checkout wrappers and custom `aap-demo.cliPath` executables are not
 used as package updaters.

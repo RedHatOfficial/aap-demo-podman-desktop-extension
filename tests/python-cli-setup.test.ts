@@ -48,7 +48,7 @@ describe('nextWindowsPythonCliStep', () => {
       aapDemo: false,
     })).toEqual({
       stage: 'aap-demo',
-      commands: [{ command: 'py', args: ['-3.13', '-m', 'pipx', 'reinstall', 'aap-demo'] }],
+      commands: [{ command: 'py', args: ['-3.13', '-m', 'pipx', 'install', '--force', '--index-url', 'https://pypi.org/simple', '--pip-args=--only-binary=:all:', 'aap-demo==2.0.0rc5'] }],
     });
   });
 

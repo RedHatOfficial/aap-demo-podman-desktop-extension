@@ -1,6 +1,12 @@
 # ADR-012: Keep product-demo add-ons unavailable on Windows until their Python port
 
-- Status: Accepted
+- Status: Implemented for CLI 2.0.0rc5 and later
+
+The rc5 package ships native Python installers for Product Demos, its base,
+and its domain add-ons. The extension now checks the CLI version when listing
+and enabling them. The original restriction below remains for older and
+unrecognized versions.
+
 - Date: 2026-12-15
 - Related: [ADR-009](009-windows-parity-and-backward-compatibility.md) and
   [aap-demo issue #442](https://github.com/RedHatOfficial/aap-demo/issues/442)
