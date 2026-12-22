@@ -487,24 +487,33 @@ describe('extension activation', () => {
     }
   });
 
-  it('deploys disabled add-ons in sequence on macOS/Linux and rejects batch deploy on Windows', async () => {
+  it.each([
+    { addons: ['fleet', 'portal'], attempts: ['fleet', 'portal'], failed: [] },
+    { addons: ['ao', 'fleet', 'product-demos'], attempts: ['product-demos', 'ao', 'fleet'], failed: [] },
+    { addons: ['ao', 'fleet', 'product-demos'], attempts: ['product-demos', 'fleet'], failed: ['product-demos', 'ao'] },
+    { addons: ['fleet', 'product-demos', 'ao'], attempts: ['fleet', 'product-demos', 'ao'], failed: [] },
+    { addons: ['ao'], attempts: ['ao'], failed: [] },
+  ])('deploys $addons in sequence with failures $failed and rejects batches on Windows', async ({ addons, attempts, failed }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-deploy-all-addons-'));
     temporaryRoots.push(root);
     const { executable } = createCliExecutable(root);
     mkdirSync(path.join(root, 'media'));
     writeFileSync(path.join(root, 'media', 'index.html'), '<html></html>');
     mockPodmanDesktopState.configuration = { cliPath: executable, openDashboardOnStartup: false };
-    const enabled: string[] = [];
+    const attempted: string[] = [];
     const run = vi.spyOn(CommandRunner.prototype, 'run').mockImplementation(async (command, args = []) => {
       if (command !== executable) throw new Error('Configured CLI is unavailable');
       if (args[0] === 'status') return { exitCode: 0, stdout: 'Cluster: stopped', stderr: '' };
       if (args[0] === 'enable' && args[1] === '--output') {
-        return { exitCode: 0, stdout: '["fleet","portal"]', stderr: '' };
+        return { exitCode: 0, stdout: JSON.stringify(addons), stderr: '' };
       }
       if (args.join(' ') === '--output json config get addons.enabled') {
         return { exitCode: 0, stdout: '[]', stderr: '' };
       }
-      if (args[0] === 'enable' && args[1]) enabled.push(args[1]);
+      if (args[0] === 'enable' && args[1]) {
+        attempted.push(args[1]);
+        if (failed.length && args[1] === 'product-demos') throw new Error('Product Demos failed');
+      }
       return { exitCode: 0, stdout: '', stderr: '' };
     });
     const postedMessages: Array<{
@@ -545,23 +554,24 @@ describe('extension activation', () => {
         .toBe(process.platform !== 'win32');
       expect(dispatch).toBeDefined();
 
-      await dispatch!({ type: 'deploy-all-addons', addons: ['fleet', 'portal'] });
+      await dispatch!({ type: 'deploy-all-addons', addons, aoLlmProvider: addons.includes('ao') ? 'none' : undefined });
       if (process.platform === 'win32') {
-        expect(enabled).toEqual([]);
+        expect(attempted).toEqual([]);
         expect(postedMessages).toContainEqual(expect.objectContaining({
           type: 'addon-batch-result',
           message: expect.stringContaining('not available on Windows'),
         }));
       } else {
-        expect(enabled).toEqual(['fleet', 'portal']);
+        expect(attempted).toEqual(attempts);
         expect(postedMessages).toContainEqual(expect.objectContaining({
           type: 'addon-batch-result',
-          succeeded: ['fleet', 'portal'],
-          failed: [],
+          succeeded: attempts.filter(name => !failed.includes(name)),
+          failed,
         }));
       }
-      expect(run.mock.calls.map(([, args]) => args?.[1]).filter(value => value === 'fleet' || value === 'portal'))
-        .toEqual(process.platform === 'win32' ? [] : ['fleet', 'portal']);
+      const aoCalls = run.mock.calls.filter(([, args]) => args?.[0] === 'enable' && args[1] === 'ao');
+      expect(aoCalls.map(([, , options]) => options?.env?.AO_LLM_PROVIDER))
+        .toEqual(process.platform !== 'win32' && attempts.includes('ao') ? ['none'] : []);
     } finally {
       disposePanel();
       for (const subscription of subscriptions) subscription.dispose?.();
