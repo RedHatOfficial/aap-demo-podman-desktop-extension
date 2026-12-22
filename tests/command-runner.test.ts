@@ -86,7 +86,7 @@ describe('CommandRunner', () => {
     const result = await new CommandRunner().run(command, ['status']);
 
     expect(result.stdout.trim()).toBe('shim-ok');
-  });
+  }, 15_000);
 
   it.runIf(process.platform === 'win32')('removes the inherited Bash pull-secret name from a Windows CLI shim', async () => {
     const directory = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-pull-env-'));

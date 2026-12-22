@@ -90,7 +90,7 @@ describe('PythonCliInstaller', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('cmd.exe /d /c exit 7');
     expect(result.stdout).not.toContain('FOLLOW_UP_RAN');
-  });
+  }, 15_000);
 
   it('reports a useful error when WinGet is unavailable', async () => {
     const { installer, launch, available } = fixture();

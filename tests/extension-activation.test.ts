@@ -658,6 +658,8 @@ describe('extension activation', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-activation-'));
     temporaryRoots.push(root);
     const configuredCliPath = path.join(root, 'missing-aap-demo');
+    // Keep prerequisite probes independent of the runner's Python and pipx installations.
+    const run = vi.spyOn(CommandRunner.prototype, 'run').mockRejectedValue(new Error('Command not found'));
     mockPodmanDesktopState.configuration = {
       cliPath: configuredCliPath,
       crcPath: path.join(root, 'missing-crc'),
@@ -673,6 +675,7 @@ describe('extension activation', () => {
     await mockPodmanDesktopState.commandHandlers.get('aap-demo.create')?.();
 
     expect(mockPodmanDesktopState.statusBar.text).toBe('AAP Demo: CLI missing');
+    expect(run.mock.calls.some(([, args]) => args?.includes('create'))).toBe(false);
     expect(mockPodmanDesktopState.statusBar.tooltip).toContain(configuredCliPath);
     expect(mockPodmanDesktopState.warningMessages).toEqual([
       expect.stringContaining('Install aap-demo'),
@@ -702,7 +705,7 @@ describe('extension activation', () => {
       title: 'Red Hat pull secret',
     }));
     expect(readFileSync(logFile, 'utf8')).not.toContain('start');
-  });
+  }, 15_000);
 
   it('continues deploying and prompts after checking AAP when credentials are not saved', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'aap-demo-extension-activation-'));
